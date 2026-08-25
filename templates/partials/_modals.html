@@ -1,0 +1,108 @@
+<!-- Create Modal -->
+<div id="create-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+  <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeCreateModal()"></div>
+  <div class="relative bg-zinc-900 border border-zinc-700/80 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+    <div class="px-6 pt-6 pb-5 border-b border-zinc-800">
+      <h2 class="text-base font-semibold">New Workspace</h2>
+      <p class="text-xs text-zinc-500 mt-0.5">Fill in the details below to create a workspace.</p>
+    </div>
+    <div class="px-6 py-5 space-y-4">
+      <div>
+        <label class="block text-xs font-medium text-zinc-400 mb-1.5">Name <span class="text-red-400">*</span></label>
+        <input id="c-name" type="text" placeholder="my-project" autocomplete="off" spellcheck="false"
+          class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder-zinc-600 transition">
+        <p class="text-xs text-zinc-600 mt-1">Letters, digits, hyphens and underscores. Max 50 chars.</p>
+      </div>
+      <div>
+        <label class="block text-xs font-medium text-zinc-400 mb-1.5">Description</label>
+        <input id="c-desc" type="text" placeholder="Optional short description"
+          class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder-zinc-600 transition">
+      </div>
+      <div>
+        <label class="block text-xs font-medium text-zinc-400 mb-1.5">Source</label>
+        <div class="flex rounded-lg border border-zinc-700 overflow-hidden text-sm mb-3 select-none">
+          <button onclick="setTab('empty')" id="tab-empty" class="flex-1 py-1.5 font-medium transition-colors bg-zinc-700 text-white">Empty folder</button>
+          <button onclick="setTab('git')" id="tab-git" class="flex-1 py-1.5 font-medium transition-colors text-zinc-400 hover:text-zinc-200">Git clone</button>
+          <button onclick="setTab('path')" id="tab-path" class="flex-1 py-1.5 font-medium transition-colors text-zinc-400 hover:text-zinc-200">Existing path</button>
+        </div>
+        <div id="src-empty" class="text-xs text-zinc-500">
+          An empty folder will be created inside <span id="ws-dir-label" class="font-mono text-zinc-400">~/workspaces</span>.
+        </div>
+        <div id="src-git" class="hidden">
+          <input id="c-git" type="text" placeholder="https://github.com/user/repo.git" spellcheck="false"
+            class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder-zinc-600 transition">
+        </div>
+        <div id="src-path" class="hidden">
+          <input id="c-path" type="text" placeholder="/home/pi/my-existing-project" spellcheck="false"
+            class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder-zinc-600 transition">
+          <p class="text-xs text-zinc-600 mt-1">The directory must already exist on the host.</p>
+        </div>
+      </div>
+      <label class="flex items-center gap-2.5 cursor-pointer select-none">
+        <input id="c-autostart" type="checkbox" checked class="w-4 h-4 rounded shrink-0">
+        <span class="text-sm text-zinc-300">Start code-server immediately after creation</span>
+      </label>
+      <div id="create-error" class="hidden text-sm text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2"></div>
+    </div>
+    <div class="px-6 pb-6 flex gap-3">
+      <button onclick="closeCreateModal()" class="flex-1 py-2 text-sm font-medium text-zinc-400 hover:text-white border border-zinc-700 hover:border-zinc-600 rounded-lg transition-colors">Cancel</button>
+      <button onclick="submitCreate()" id="create-btn" class="flex-1 py-2 text-sm font-medium bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg transition-colors flex items-center justify-center gap-2">
+        <svg id="create-spin" class="hidden spinner w-4 h-4" fill="none" viewBox="0 0 24 24">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
+        </svg>
+        <span id="create-btn-label">Create</span>
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- Delete Confirm Modal -->
+<div id="delete-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+  <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeDeleteModal()"></div>
+  <div class="relative bg-zinc-900 border border-zinc-700/80 rounded-2xl w-full max-w-sm shadow-2xl p-6">
+    <div class="flex items-center gap-3 mb-3">
+      <div class="shrink-0 w-9 h-9 rounded-full bg-red-500/15 flex items-center justify-center">
+        <svg class="w-5 h-5 text-red-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"/>
+        </svg>
+      </div>
+      <div>
+        <h2 class="text-base font-semibold">Remove workspace</h2>
+        <p class="text-xs text-zinc-500">This will stop the workspace if running.</p>
+      </div>
+    </div>
+    <p class="text-sm text-zinc-300 mb-4">Remove <strong id="del-name" class="text-white"></strong> from the manager?</p>
+    <label class="flex items-center gap-2.5 mb-5 cursor-pointer select-none">
+      <input id="del-files" type="checkbox" class="w-4 h-4 rounded shrink-0" style="accent-color:#ef4444">
+      <span class="text-sm text-zinc-400">Also <span class="text-red-400 font-medium">permanently delete</span> files from disk</span>
+    </label>
+    <div class="flex gap-3">
+      <button onclick="closeDeleteModal()" class="flex-1 py-2 text-sm font-medium text-zinc-400 hover:text-white border border-zinc-700 hover:border-zinc-600 rounded-lg transition-colors">Cancel</button>
+      <button onclick="confirmDelete()" class="flex-1 py-2 text-sm font-medium bg-red-600 hover:bg-red-500 text-white rounded-lg transition-colors">Remove</button>
+    </div>
+  </div>
+</div>
+
+<!-- Generic Confirm Modal (system controls) -->
+<div id="confirm-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+  <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeConfirm()"></div>
+  <div class="relative bg-zinc-900 border border-zinc-700/80 rounded-2xl w-full max-w-sm shadow-2xl p-6">
+    <div class="flex items-center gap-3 mb-3">
+      <div class="shrink-0 w-9 h-9 rounded-full bg-red-500/15 flex items-center justify-center">
+        <svg class="w-5 h-5 text-red-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"/>
+        </svg>
+      </div>
+      <h2 id="confirm-title" class="text-base font-semibold"></h2>
+    </div>
+    <p id="confirm-msg" class="text-sm text-zinc-300 mb-5"></p>
+    <div class="flex gap-3">
+      <button onclick="closeConfirm()" class="flex-1 py-2 text-sm font-medium text-zinc-400 hover:text-white border border-zinc-700 hover:border-zinc-600 rounded-lg transition-colors">Cancel</button>
+      <button id="confirm-yes" onclick="confirmYes()" class="flex-1 py-2 text-sm font-medium bg-red-600 hover:bg-red-500 text-white rounded-lg transition-colors">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<!-- Toast -->
+<div id="toast" class="fixed bottom-4 right-4 z-[60] max-w-sm text-sm bg-zinc-800 border border-zinc-700 text-zinc-100 px-4 py-2.5 rounded-lg shadow-xl opacity-0 transition-opacity duration-300 pointer-events-none"></div>

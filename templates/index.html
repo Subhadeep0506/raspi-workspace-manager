@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+
+{% block body %}
+{% include "partials/_nav.html" %}
+
+<main class="max-w-6xl mx-auto px-4 sm:px-6 py-6">
+  {% include "partials/_dashboard.html" %}
+  {% include "partials/_workspaces.html" %}
+</main>
+
+{% include "partials/_modals.html" %}
+{% include "partials/_log_drawer.html" %}
+{% endblock %}
+
+{% block scripts %}
+<script>window.__BOOT__ = {{ {"controls_enabled": controls_enabled} | tojson }};</script>
+<script src="/static/app.js"></script>
+{% endblock %}

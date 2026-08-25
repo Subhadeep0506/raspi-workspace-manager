@@ -1,0 +1,66 @@
+{% import "macros.html" as ui %}
+
+{# --- Detail-card icons (captured so the card() macro stays readable) --- #}
+{% set icon_system %}<svg class="w-4 h-4 text-indigo-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 17.25v1.007a3 3 0 01-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0115 18.257V17.25m6-12V15a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 15V5.25m18 0A2.25 2.25 0 0018.75 3H5.25A2.25 2.25 0 003 5.25m18 0V12a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 12V5.25"/></svg>{% endset %}
+{% set icon_cpu %}<svg class="w-4 h-4 text-indigo-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 3v1.5M4.5 8.25H3m18 0h-1.5M4.5 12H3m18 0h-1.5m-15 3.75H3m18 0h-1.5M8.25 19.5V21M12 3v1.5m0 15V21m3.75-18v1.5m0 15V21m-9-1.5h10.5a2.25 2.25 0 002.25-2.25V6.75a2.25 2.25 0 00-2.25-2.25H6.75A2.25 2.25 0 004.5 6.75v10.5a2.25 2.25 0 002.25 2.25zm.75-12h9v9h-9v-9z"/></svg>{% endset %}
+{% set icon_mem %}<svg class="w-4 h-4 text-indigo-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6.75 7.5h10.5M6.75 12h10.5m-10.5 4.5h10.5M4.5 5.25h15A1.5 1.5 0 0121 6.75v10.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 17.25V6.75a1.5 1.5 0 011.5-1.5z"/></svg>{% endset %}
+{% set icon_thermal %}<svg class="w-4 h-4 text-indigo-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 16.5V9.75m0 0a3 3 0 013 3m-3-3a3 3 0 00-3 3m3-8.25a5.25 5.25 0 015.25 5.25c0 1.68-.79 3.17-2.02 4.13a.75.75 0 00-.28.59v.93a.75.75 0 01-.75.75h-4.4a.75.75 0 01-.75-.75v-.93a.75.75 0 00-.28-.59A5.23 5.23 0 016.75 9.75 5.25 5.25 0 0112 4.5z"/></svg>{% endset %}
+{% set icon_disk %}<svg class="w-4 h-4 text-indigo-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5.25 14.25h13.5m-13.5 0a3 3 0 01-3-3V6a3 3 0 013-3h13.5a3 3 0 013 3v5.25a3 3 0 01-3 3m-13.5 0v3a3 3 0 003 3h7.5a3 3 0 003-3v-3M7.5 6h.008v.008H7.5V6z"/></svg>{% endset %}
+{% set icon_net %}<svg class="w-4 h-4 text-indigo-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8.288 15.038a5.25 5.25 0 017.424 0M5.106 11.856c3.807-3.808 9.98-3.808 13.788 0M1.924 8.674c5.565-5.565 14.587-5.565 20.152 0M12.53 18.22l-.53.53-.53-.53a.75.75 0 011.06 0z"/></svg>{% endset %}
+{% set icon_proc %}<svg class="w-4 h-4 text-indigo-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25A2.25 2.25 0 0113.5 18v-2.25z"/></svg>{% endset %}
+
+<!-- =================== SYSTEM DASHBOARD =================== -->
+<section id="view-system">
+  <div id="platform-hint" class="hidden mb-4 text-xs text-amber-300 bg-amber-400/10 border border-amber-400/20 rounded-lg px-3 py-2"></div>
+
+  <!-- Hero gauges -->
+  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
+    <div id="hero-cpu" class="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4"></div>
+    <div id="hero-ram" class="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4"></div>
+    <div id="hero-temp" class="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4"></div>
+    <div id="hero-uptime" class="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4"></div>
+  </div>
+
+  <!-- Detail cards -->
+  <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+
+    {{ ui.card('System', 'info-body', icon_system) }}
+    {{ ui.card('CPU', 'cpu-body', icon_cpu) }}
+    {{ ui.card('Memory', 'mem-body', icon_mem) }}
+    {{ ui.card('Thermal & Pi', 'thermal-body', icon_thermal) }}
+    {{ ui.card('Storage', 'disk-body', icon_disk) }}
+    {{ ui.card('Network', 'net-body', icon_net) }}
+    {{ ui.card('Processes', 'proc-body', icon_proc, extra_classes='lg:col-span-2') }}
+
+    {% if controls_enabled %}
+    <div id="controls-card" class="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4">
+      <div class="flex items-center gap-2 mb-3">
+        <svg class="w-4 h-4 text-red-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5.636 5.636a9 9 0 1012.728 0M12 3v9"/></svg>
+        <h3 class="text-sm font-semibold text-zinc-200">Controls</h3>
+      </div>
+      <div class="space-y-3">
+        <div class="flex gap-2">
+          <button onclick="doReboot()" class="flex-1 flex items-center justify-center gap-1.5 bg-zinc-800 hover:bg-amber-600/80 text-zinc-200 text-sm font-medium px-3 py-2 rounded-lg transition-colors">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"/></svg>
+            Reboot
+          </button>
+          <button onclick="doShutdown()" class="flex-1 flex items-center justify-center gap-1.5 bg-zinc-800 hover:bg-red-600/80 text-zinc-200 text-sm font-medium px-3 py-2 rounded-lg transition-colors">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5.636 5.636a9 9 0 1012.728 0M12 3v9"/></svg>
+            Shutdown
+          </button>
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-zinc-400 mb-1.5">Restart a service</label>
+          <div class="flex gap-2">
+            <input id="svc-name" type="text" placeholder="e.g. code-server, nginx" spellcheck="false"
+              class="flex-1 min-w-0 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder-zinc-600 transition">
+            <button onclick="restartService()" class="shrink-0 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium px-3 py-2 rounded-lg transition-colors">Restart</button>
+          </div>
+        </div>
+        <p class="text-xs text-zinc-600 leading-relaxed">These actions run on the host. Reboot / shutdown / service control require the manager to have privilege (root or a polkit rule) — otherwise you'll see a permission message.</p>
+      </div>
+    </div>
+    {% endif %}
+
+  </div>
+</section>

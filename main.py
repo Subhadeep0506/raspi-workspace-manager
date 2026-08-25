@@ -34,11 +34,12 @@ except ImportError:
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, field_validator
 
-# -- Configuration -------------------------------------------------------------
+import sysinfo
 
 WORKSPACES_DIR = Path(os.environ.get("WORKSPACES_DIR", Path.home() / "workspaces"))
 STATE_FILE = Path(
@@ -50,13 +51,14 @@ MAX_PORT = int(os.environ.get("MAX_PORT", "8190"))
 MANAGER_PORT = int(os.environ.get("PORT", "3000"))
 CODE_SERVER_BIN = os.environ.get("CODE_SERVER_BIN", "code-server")
 CODE_SERVER_AUTH = os.environ.get("CODE_SERVER_AUTH", "none")
-
-# -- In-memory process registry -----------------------------------------------
+ENABLE_SYSTEM_CONTROLS = os.environ.get("ENABLE_SYSTEM_CONTROLS", "1").lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
 
 _processes: dict[str, subprocess.Popen] = {}
-
-# -- Database ------------------------------------------------------------------
-
 _db: sqlite3.Connection | None = None
 
 
@@ -80,7 +82,6 @@ def _init_db(conn: sqlite3.Connection) -> None:
         )
     """)
     conn.commit()
-    # One-time migration from legacy state.json
     if (
         conn.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 0
         and STATE_FILE.exists()
@@ -100,7 +101,9 @@ def _init_db(conn: sqlite3.Connection) -> None:
                     else:
                         print(f"[warn] Skipping migration of '{name}' — no free port")
                         continue
-                    print(f"[info] Reassigned '{name}' from {ws['port']} to {port} during migration")
+                    print(
+                        f"[info] Reassigned '{name}' from {ws['port']} to {port} during migration"
+                    )
                 migrated_ports.add(port)
                 conn.execute(
                     "INSERT OR IGNORE INTO workspaces VALUES (?,?,?,?,?,?)",
@@ -120,7 +123,6 @@ def _init_db(conn: sqlite3.Connection) -> None:
         except Exception as exc:
             print(f"[warn] state.json migration failed: {exc}")
 
-    # Repair: reassign any workspace whose port collides with the manager port
     conflicts = conn.execute(
         "SELECT name FROM workspaces WHERE port=?", (MANAGER_PORT,)
     ).fetchall()
@@ -177,9 +179,6 @@ def _db_used_ports() -> set[int]:
     return {r[0] for r in _db.execute("SELECT port FROM workspaces").fetchall()}
 
 
-# -- Network helpers -----------------------------------------------------------
-
-
 def _get_stats(name: str) -> dict:
     """Return mem_mb and cpu_pct for a running workspace (includes child processes)."""
     if not _PSUTIL:
@@ -232,8 +231,6 @@ def ws_url(ip: str, port: int, path: str) -> str:
     return f"http://{ip}:{port}/?folder={quote(path, safe='/')}"
 
 
-# -- Log helpers ---------------------------------------------------------------
-
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[mGKHFJA-Za-z]|\x1b\][^\x07]*\x07")
 
 
@@ -256,9 +253,6 @@ def read_tail(path: Path, n: int = 200) -> list[str]:
         return [strip_ansi(ln) for ln in lines[-n:] if ln.strip()]
     except OSError:
         return []
-
-
-# -- Process helpers -----------------------------------------------------------
 
 
 def _launch(name: str, path: str, port: int) -> subprocess.Popen:
@@ -297,9 +291,6 @@ def is_running(name: str, port: int) -> bool:
     if port == MANAGER_PORT:
         return False
     return is_port_alive(port)
-
-
-# -- Lifespan ------------------------------------------------------------------
 
 
 @asynccontextmanager
@@ -358,8 +349,6 @@ async def lifespan(app: FastAPI):
         _db = None
 
 
-# -- App -----------------------------------------------------------------------
-
 app = FastAPI(title="Workspace Manager", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
@@ -368,8 +357,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# -- Request/Response models ---------------------------------------------------
 
 _NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,49}$")
 
@@ -392,9 +379,6 @@ class CreateRequest(BaseModel):
         return v
 
 
-# -- API routes ----------------------------------------------------------------
-
-
 @app.get("/api/status")
 async def get_status():
     code_server_found = bool(shutil.which(CODE_SERVER_BIN))
@@ -403,7 +387,70 @@ async def get_status():
         "manager_port": MANAGER_PORT,
         "workspaces_dir": str(WORKSPACES_DIR),
         "code_server_found": code_server_found,
+        "controls_enabled": ENABLE_SYSTEM_CONTROLS,
+        "platform": sysinfo.platform.system(),
+        "is_linux": sysinfo.IS_LINUX,
+        "psutil": sysinfo._PSUTIL,
     }
+
+
+# System dashboard — metrics are read from /proc, /sys and small OS commands
+# (see sysinfo.py). These endpoints are declared as plain `def` so FastAPI runs
+# them in a threadpool: the file reads and the first-call CPU sample never block
+# the event loop.
+@app.get("/api/system/info")
+def system_info():
+    return sysinfo.collect_info()
+
+
+@app.get("/api/system/metrics")
+def system_metrics():
+    return sysinfo.collect_metrics()
+
+
+def _require_controls() -> None:
+    if not ENABLE_SYSTEM_CONTROLS:
+        raise HTTPException(403, "System controls are disabled (ENABLE_SYSTEM_CONTROLS=0).")
+
+
+class ServiceRequest(BaseModel):
+    action: str = "restart"
+
+
+@app.post("/api/system/reboot")
+def system_reboot():
+    _require_controls()
+    res = sysinfo.reboot()
+    if not res["ok"]:
+        raise HTTPException(500, res["message"])
+    return res
+
+
+@app.post("/api/system/shutdown")
+def system_shutdown():
+    _require_controls()
+    res = sysinfo.poweroff()
+    if not res["ok"]:
+        raise HTTPException(500, res["message"])
+    return res
+
+
+@app.post("/api/system/process/{pid}/kill")
+def system_kill(pid: int, sig: int = Query(15, description="Signal number (15=TERM, 9=KILL)")):
+    _require_controls()
+    res = sysinfo.kill_process(pid, sig)
+    if not res["ok"]:
+        raise HTTPException(400, res["message"])
+    return res
+
+
+@app.post("/api/system/service/{name}")
+def system_service(name: str, req: ServiceRequest):
+    _require_controls()
+    res = sysinfo.service_action(name, req.action)
+    if not res["ok"]:
+        raise HTTPException(400, res["message"])
+    return res
 
 
 @app.get("/api/workspaces")
@@ -654,19 +701,21 @@ async def open_workspace(name: str):
     return RedirectResponse(ws_url(ip, ws["port"], ws["path"]))
 
 
-# -- Static files --------------------------------------------------------------
-
 _static = Path(__file__).parent / "static"
 if _static.exists():
     app.mount("/static", StaticFiles(directory=str(_static)), name="static")
 
+_templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+
 
 @app.get("/")
-async def serve_index():
-    return FileResponse(str(_static / "index.html"))
+def serve_index(request: Request):
+    return _templates.TemplateResponse(
+        request=request,
+        name="index.html",
+        context={"controls_enabled": ENABLE_SYSTEM_CONTROLS},
+    )
 
-
-# -- Entry point ---------------------------------------------------------------
 
 if __name__ == "__main__":
     uvicorn.run("main:app", host="0.0.0.0", port=MANAGER_PORT, reload=False)

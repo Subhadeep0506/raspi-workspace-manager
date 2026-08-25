@@ -1,0 +1,15 @@
+{#
+  card(title, body_id, icon_svg, extra_classes="", body_text="Loading…")
+  Emits the repeated detail-card shell used across the dashboard: a rounded
+  panel with an icon + heading row and a body <div> that app.js fills in.
+  `icon_svg` is raw SVG markup and is rendered with |safe.
+#}
+{% macro card(title, body_id, icon_svg, extra_classes="", body_text="Loading…") -%}
+<div class="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4{% if extra_classes %} {{ extra_classes }}{% endif %}">
+  <div class="flex items-center gap-2 mb-3">
+    {{ icon_svg | safe }}
+    <h3 class="text-sm font-semibold text-zinc-200">{{ title }}</h3>
+  </div>
+  <div id="{{ body_id }}" class="text-sm text-zinc-500">{{ body_text }}</div>
+</div>
+{%- endmacro %}

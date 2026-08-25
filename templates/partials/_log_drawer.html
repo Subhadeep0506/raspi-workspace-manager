@@ -1,0 +1,24 @@
+<!-- Log Drawer -->
+<div id="log-drawer" class="hidden fixed inset-x-0 bottom-0 z-40 flex flex-col bg-[#0c0c0e] border-t border-zinc-800" style="height:44vh;min-height:180px;max-height:86vh">
+  <div id="log-resize-handle" class="absolute inset-x-0 -top-1.5 h-3 cursor-ns-resize flex items-center justify-center group z-10">
+    <div class="w-10 h-0.5 rounded-full bg-zinc-700 group-hover:bg-indigo-500 transition-colors"></div>
+  </div>
+  <div class="flex items-center gap-2 px-4 py-2 border-b border-zinc-800 select-none shrink-0 flex-wrap gap-y-1.5">
+    <svg class="w-3.5 h-3.5 text-zinc-500 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6.75 7.5l3 2.25-3 2.25m4.5 0h3M3.75 21h16.5a1.5 1.5 0 001.5-1.5V5.25a1.5 1.5 0 00-1.5-1.5H3.75a1.5 1.5 0 00-1.5 1.5v14.25a1.5 1.5 0 001.5 1.5z"/></svg>
+    <span id="log-title" class="text-xs font-mono text-zinc-200 font-medium mr-1">logs</span>
+    <span id="log-live" class="hidden inline-flex items-center gap-1 text-xs text-emerald-400"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse-dot"></span>live</span>
+    <span id="log-disc" class="hidden text-xs text-zinc-500">reconnecting…</span>
+    <span class="ml-auto text-xs text-zinc-600 tabular-nums" id="log-count"></span>
+    <label class="flex items-center gap-1.5 cursor-pointer select-none"><input id="log-follow" type="checkbox" checked class="w-3.5 h-3.5"><span class="text-xs text-zinc-500">Follow</span></label>
+    <button onclick="clearLogView()" class="text-xs text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 px-2 py-0.5 rounded transition-colors">Clear</button>
+    <button onclick="copyLogs(this)" class="text-xs text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 px-2 py-0.5 rounded transition-colors">Copy</button>
+    <button onclick="closeLogDrawer()" class="text-zinc-600 hover:text-zinc-300 hover:bg-zinc-800 p-1 rounded transition-colors">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div id="log-output" class="relative flex-1 overflow-y-auto px-4 py-2 font-mono text-xs leading-[1.65] space-y-px">
+    <div id="log-empty-msg" class="absolute inset-0 flex items-center justify-center pointer-events-none">
+      <span class="text-zinc-700">No logs yet — start the workspace to see output</span>
+    </div>
+  </div>
+</div>

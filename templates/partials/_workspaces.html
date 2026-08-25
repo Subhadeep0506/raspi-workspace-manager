@@ -1,0 +1,40 @@
+<!-- =================== WORKSPACES =================== -->
+<section id="view-workspaces" class="hidden">
+  <!-- Loading -->
+  <div id="loading" class="flex flex-col items-center justify-center py-24 gap-3">
+    <svg class="spinner w-8 h-8 text-indigo-500" fill="none" viewBox="0 0 24 24">
+      <circle class="opacity-20" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+      <path class="opacity-80" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
+    </svg>
+    <span class="text-zinc-500 text-sm">Loading workspaces…</span>
+  </div>
+
+  <!-- Empty state -->
+  <div id="empty" class="hidden text-center py-24">
+    <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-zinc-800 mb-4">
+      <svg class="w-7 h-7 text-zinc-600" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z"/>
+      </svg>
+    </div>
+    <p class="text-zinc-300 text-lg font-medium">No workspaces yet</p>
+    <p class="text-zinc-500 text-sm mt-1 mb-5">Create an empty folder, clone a repo, or import an existing project.</p>
+    <button onclick="openCreateModal()" class="bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium px-5 py-2 rounded-lg transition-colors">
+      Create your first workspace
+    </button>
+  </div>
+
+  <!-- Table -->
+  <div id="grid" class="hidden overflow-x-auto rounded-xl border border-zinc-800">
+    <table class="ws-table w-full text-sm border-collapse">
+      <thead>
+        <tr class="border-b border-zinc-800 bg-zinc-900/60">
+          <th class="text-left px-4 py-2.5 text-xs font-medium text-zinc-500 w-[28%]">Name</th>
+          <th class="text-left px-4 py-2.5 text-xs font-medium text-zinc-500">Path</th>
+          <th class="text-left px-4 py-2.5 text-xs font-medium text-zinc-500 w-36">Resources</th>
+          <th class="text-right px-4 py-2.5 text-xs font-medium text-zinc-500 w-48">Actions</th>
+        </tr>
+      </thead>
+      <tbody id="ws-tbody"></tbody>
+    </table>
+  </div>
+</section>

@@ -1,0 +1,4 @@
+# Keep shell scripts LF so they run on the Pi/Linux even when edited on Windows.
+*.sh text eol=lf
+start.sh text eol=lf
+install.sh text eol=lf

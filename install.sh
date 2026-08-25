@@ -17,6 +17,8 @@ SERVICE_NAME="workspace-manager"
 : "${PORT:=3000}"
 : "${BASE_PORT:=8090}"
 : "${CODE_SERVER_BIN:=code-server}"
+# System dashboard controls (reboot/shutdown/kill/service). Set to 0 to disable.
+: "${ENABLE_SYSTEM_CONTROLS:=1}"
 
 # ---------------------------------------------------------------------------
 # Sub-commands that don't need root / Python / deps
@@ -134,6 +136,7 @@ Environment=PORT=${PORT}
 Environment=BASE_PORT=${BASE_PORT}
 Environment=WORKSPACES_DIR=${WORKSPACES_DIR}
 Environment=CODE_SERVER_BIN=${CODE_SERVER_BIN}
+Environment=ENABLE_SYSTEM_CONTROLS=${ENABLE_SYSTEM_CONTROLS}
 Environment=PATH=${USER_BIN}:/usr/local/bin:/usr/bin:/bin
 ExecStart=${PYTHON} ${SCRIPT_DIR}/main.py
 Restart=on-failure
@@ -182,3 +185,27 @@ echo "    sudo bash install.sh restart"
 echo "    sudo bash install.sh status"
 echo "    sudo bash install.sh logs"
 echo "    sudo bash install.sh uninstall"
+
+# The service runs as ${REAL_USER} (not root), so the dashboard's Reboot /
+# Shutdown / restart-service buttons need privilege to actually take effect.
+# Grant just those actions with a polkit rule (recommended, least-privilege):
+#
+#   sudo tee /etc/polkit-1/rules.d/50-workspace-manager.rules >/dev/null <<'RULE'
+#   polkit.addRule(function(action, subject) {
+#       if (subject.user !== "${REAL_USER}") return;
+#       if (action.id === "org.freedesktop.login1.reboot" ||
+#           action.id === "org.freedesktop.login1.power-off" ||
+#           action.id === "org.freedesktop.systemd1.manage-units") {
+#           return polkit.Result.YES;
+#       }
+#   });
+#   RULE
+#
+# Without it, those buttons return a clear "permission denied" message instead
+# of acting. To ship a read-only dashboard, reinstall with ENABLE_SYSTEM_CONTROLS=0.
+if [[ "$ENABLE_SYSTEM_CONTROLS" != "0" ]]; then
+  echo ""
+  echo "  Note: Reboot/Shutdown/service controls are ENABLED but need privilege"
+  echo "        to work as user '${REAL_USER}'. See the polkit rule in install.sh,"
+  echo "        or reinstall with ENABLE_SYSTEM_CONTROLS=0 for a read-only dashboard."
+fi

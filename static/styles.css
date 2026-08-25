@@ -1,0 +1,18 @@
+.row-enter td { animation: rowIn 0.15s ease-out; }
+@keyframes rowIn { from { opacity: 0; } to { opacity: 1; } }
+.spinner { animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.pulse-dot { animation: blink 1.8s ease-in-out infinite; }
+@keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+input[type=checkbox] { accent-color: #6366f1; }
+::-webkit-scrollbar { width: 6px; height: 6px; } ::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #3f3f46; border-radius: 3px; }
+.bar-fill { transition: width 0.6s ease; }
+/* Responsive workspace table → stacked cards on small screens */
+@media (max-width: 640px) {
+  .ws-table thead { display: none; }
+  .ws-table, .ws-table tbody, .ws-table tr, .ws-table td { display: block; width: 100%; }
+  .ws-table tr { border: 1px solid #27272a; border-radius: 0.75rem; margin: 0.5rem; padding: 0.25rem 0; }
+  .ws-table td { padding: 0.4rem 0.9rem; border: 0 !important; max-width: none !important; }
+  .ws-table td.ws-actions > div { justify-content: flex-start !important; }
+}
