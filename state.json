@@ -1,0 +1,11 @@
+{
+  "workspaces": {
+    "aiengineeringfromscratch": {
+      "path": "/home/subhadeep/Documents/aiengineeringfromscratch",
+      "port": 8090,
+      "description": "",
+      "autostart": true,
+      "managed": false
+    }
+  }
+}

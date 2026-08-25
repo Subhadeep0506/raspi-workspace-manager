@@ -1,0 +1,704 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Workspace Manager</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .row-enter td { animation: rowIn 0.15s ease-out; }
+    @keyframes rowIn { from { opacity: 0; } to { opacity: 1; } }
+    .spinner { animation: spin 0.8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .pulse-dot { animation: blink 1.8s ease-in-out infinite; }
+    @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+    input[type=checkbox] { accent-color: #6366f1; }
+    ::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #3f3f46; border-radius: 3px; }
+  </style>
+</head>
+<body class="bg-zinc-950 text-zinc-100 min-h-screen font-sans antialiased">
+
+<!-- -- Navigation ------------------------------------------------------------ -->
+<nav class="sticky top-0 z-20 bg-zinc-900/80 backdrop-blur border-b border-zinc-800 px-5 py-3 flex items-center justify-between">
+  <div class="flex items-center gap-2.5">
+    <svg class="w-5 h-5 text-indigo-400 shrink-0" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M6.75 7.5l3 2.25-3 2.25m4.5 0h3M3.75 21h16.5a1.5 1.5 0 001.5-1.5V5.25a1.5 1.5 0 00-1.5-1.5H3.75a1.5 1.5 0 00-1.5 1.5v14.25a1.5 1.5 0 001.5 1.5z"/>
+    </svg>
+    <span class="font-semibold text-base tracking-tight">Workspace Manager</span>
+    <span id="host-badge" class="hidden sm:inline-block ml-1 text-xs text-zinc-500 bg-zinc-800 px-2 py-0.5 rounded-full font-mono"></span>
+  </div>
+  <div class="flex items-center gap-2">
+    <span id="cs-warn" class="hidden text-xs text-amber-400 bg-amber-400/10 px-2.5 py-1 rounded-full">code-server not found</span>
+    <button onclick="refreshWorkspaces(this)" title="Refresh workspaces"
+      class="flex items-center justify-center text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 p-1.5 rounded-lg transition-colors select-none disabled:opacity-40">
+      <svg id="refresh-icon" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round"
+          d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"/>
+      </svg>
+    </button>
+    <button onclick="openCreateModal()"
+      class="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 text-white text-sm font-medium px-3.5 py-1.5 rounded-lg transition-colors select-none">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/>
+      </svg>
+      New
+    </button>
+  </div>
+</nav>
+
+<!-- -- Main ------------------------------------------------------------------ -->
+<main class="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+
+  <!-- Loading -->
+  <div id="loading" class="flex flex-col items-center justify-center py-24 gap-3">
+    <svg class="spinner w-8 h-8 text-indigo-500" fill="none" viewBox="0 0 24 24">
+      <circle class="opacity-20" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+      <path class="opacity-80" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
+    </svg>
+    <span class="text-zinc-500 text-sm">Loading workspaces…</span>
+  </div>
+
+  <!-- Empty state -->
+  <div id="empty" class="hidden text-center py-24">
+    <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-zinc-800 mb-4">
+      <svg class="w-7 h-7 text-zinc-600" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z"/>
+      </svg>
+    </div>
+    <p class="text-zinc-300 text-lg font-medium">No workspaces yet</p>
+    <p class="text-zinc-500 text-sm mt-1 mb-5">Create an empty folder, clone a repo, or import an existing project.</p>
+    <button onclick="openCreateModal()" class="bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium px-5 py-2 rounded-lg transition-colors">
+      Create your first workspace
+    </button>
+  </div>
+
+  <!-- Table -->
+  <div id="grid" class="hidden overflow-x-auto rounded-xl border border-zinc-800">
+    <table class="w-full text-sm border-collapse">
+      <thead>
+        <tr class="border-b border-zinc-800 bg-zinc-900/60">
+          <th class="text-left px-4 py-2.5 text-xs font-medium text-zinc-500 w-[28%]">Name</th>
+          <th class="text-left px-4 py-2.5 text-xs font-medium text-zinc-500">Path</th>
+          <th class="text-left px-4 py-2.5 text-xs font-medium text-zinc-500 w-36">Resources</th>
+          <th class="text-right px-4 py-2.5 text-xs font-medium text-zinc-500 w-48">Actions</th>
+        </tr>
+      </thead>
+      <tbody id="ws-tbody"></tbody>
+    </table>
+  </div>
+
+</main>
+
+<!-- -- Create Modal ----------------------------------------------------------- -->
+<div id="create-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+  <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeCreateModal()"></div>
+  <div class="relative bg-zinc-900 border border-zinc-700/80 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+    <div class="px-6 pt-6 pb-5 border-b border-zinc-800">
+      <h2 class="text-base font-semibold">New Workspace</h2>
+      <p class="text-xs text-zinc-500 mt-0.5">Fill in the details below to create a workspace.</p>
+    </div>
+    <div class="px-6 py-5 space-y-4">
+
+      <!-- Name -->
+      <div>
+        <label class="block text-xs font-medium text-zinc-400 mb-1.5">Name <span class="text-red-400">*</span></label>
+        <input id="c-name" type="text" placeholder="my-project" autocomplete="off" spellcheck="false"
+          class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder-zinc-600 transition">
+        <p class="text-xs text-zinc-600 mt-1">Letters, digits, hyphens and underscores. Max 50 chars.</p>
+      </div>
+
+      <!-- Description -->
+      <div>
+        <label class="block text-xs font-medium text-zinc-400 mb-1.5">Description</label>
+        <input id="c-desc" type="text" placeholder="Optional short description"
+          class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder-zinc-600 transition">
+      </div>
+
+      <!-- Source tabs -->
+      <div>
+        <label class="block text-xs font-medium text-zinc-400 mb-1.5">Source</label>
+        <div class="flex rounded-lg border border-zinc-700 overflow-hidden text-sm mb-3 select-none">
+          <button onclick="setTab('empty')" id="tab-empty"
+            class="flex-1 py-1.5 font-medium transition-colors bg-zinc-700 text-white">Empty folder</button>
+          <button onclick="setTab('git')" id="tab-git"
+            class="flex-1 py-1.5 font-medium transition-colors text-zinc-400 hover:text-zinc-200">Git clone</button>
+          <button onclick="setTab('path')" id="tab-path"
+            class="flex-1 py-1.5 font-medium transition-colors text-zinc-400 hover:text-zinc-200">Existing path</button>
+        </div>
+        <div id="src-empty" class="text-xs text-zinc-500">
+          An empty folder will be created inside <span id="ws-dir-label" class="font-mono text-zinc-400">~/workspaces</span>.
+        </div>
+        <div id="src-git" class="hidden">
+          <input id="c-git" type="text" placeholder="https://github.com/user/repo.git" spellcheck="false"
+            class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder-zinc-600 transition">
+        </div>
+        <div id="src-path" class="hidden">
+          <input id="c-path" type="text" placeholder="/home/pi/my-existing-project" spellcheck="false"
+            class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder-zinc-600 transition">
+          <p class="text-xs text-zinc-600 mt-1">The directory must already exist on the Pi.</p>
+        </div>
+      </div>
+
+      <!-- Autostart -->
+      <label class="flex items-center gap-2.5 cursor-pointer select-none">
+        <input id="c-autostart" type="checkbox" checked class="w-4 h-4 rounded shrink-0">
+        <span class="text-sm text-zinc-300">Start code-server immediately after creation</span>
+      </label>
+
+      <!-- Error banner -->
+      <div id="create-error" class="hidden text-sm text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2"></div>
+    </div>
+
+    <div class="px-6 pb-6 flex gap-3">
+      <button onclick="closeCreateModal()"
+        class="flex-1 py-2 text-sm font-medium text-zinc-400 hover:text-white border border-zinc-700 hover:border-zinc-600 rounded-lg transition-colors">
+        Cancel
+      </button>
+      <button onclick="submitCreate()" id="create-btn"
+        class="flex-1 py-2 text-sm font-medium bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg transition-colors flex items-center justify-center gap-2">
+        <svg id="create-spin" class="hidden spinner w-4 h-4" fill="none" viewBox="0 0 24 24">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
+        </svg>
+        <span id="create-btn-label">Create</span>
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- -- Delete Confirm Modal --------------------------------------------------- -->
+<div id="delete-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+  <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeDeleteModal()"></div>
+  <div class="relative bg-zinc-900 border border-zinc-700/80 rounded-2xl w-full max-w-sm shadow-2xl p-6">
+    <div class="flex items-center gap-3 mb-3">
+      <div class="shrink-0 w-9 h-9 rounded-full bg-red-500/15 flex items-center justify-center">
+        <svg class="w-5 h-5 text-red-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"/>
+        </svg>
+      </div>
+      <div>
+        <h2 class="text-base font-semibold">Remove workspace</h2>
+        <p class="text-xs text-zinc-500">This will stop the workspace if running.</p>
+      </div>
+    </div>
+    <p class="text-sm text-zinc-300 mb-4">
+      Remove <strong id="del-name" class="text-white"></strong> from the manager?
+    </p>
+    <label class="flex items-center gap-2.5 mb-5 cursor-pointer select-none">
+      <input id="del-files" type="checkbox" class="w-4 h-4 rounded shrink-0" style="accent-color:#ef4444">
+      <span class="text-sm text-zinc-400">Also <span class="text-red-400 font-medium">permanently delete</span> files from disk</span>
+    </label>
+    <div class="flex gap-3">
+      <button onclick="closeDeleteModal()"
+        class="flex-1 py-2 text-sm font-medium text-zinc-400 hover:text-white border border-zinc-700 hover:border-zinc-600 rounded-lg transition-colors">
+        Cancel
+      </button>
+      <button onclick="confirmDelete()"
+        class="flex-1 py-2 text-sm font-medium bg-red-600 hover:bg-red-500 text-white rounded-lg transition-colors">
+        Remove
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- -- Script ----------------------------------------------------------------- -->
+<script>
+  'use strict';
+
+  let _workspaces = [];
+  let _deleteTarget = null;
+  let _activeTab = 'empty';
+
+  // -- API ------------------------------------------------------------------
+
+  async function apiFetch(method, path, body) {
+    const opts = { method, headers: {} };
+    if (body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch('/api' + path, opts);
+    let data;
+    try { data = await res.json(); } catch { data = {}; }
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    return data;
+  }
+
+  // -- Data loading ---------------------------------------------------------
+
+  async function loadStatus() {
+    try {
+      const s = await apiFetch('GET', '/status');
+      const badge = document.getElementById('host-badge');
+      badge.textContent = `${s.ip}:${s.manager_port}`;
+      badge.classList.remove('hidden');
+      document.getElementById('ws-dir-label').textContent = s.workspaces_dir;
+      if (!s.code_server_found) {
+        document.getElementById('cs-warn').classList.remove('hidden');
+      }
+    } catch {}
+  }
+
+  async function loadWorkspaces(showLoader) {
+    if (showLoader) {
+      document.getElementById('loading').classList.remove('hidden');
+      document.getElementById('empty').classList.add('hidden');
+      document.getElementById('grid').style.display = 'none';
+    }
+    try {
+      _workspaces = await apiFetch('GET', '/workspaces');
+      renderGrid();
+    } catch (e) {
+      console.error('Failed to load workspaces:', e);
+    }
+    if (showLoader) document.getElementById('loading').classList.add('hidden');
+  }
+
+  async function refreshWorkspaces(btn) {
+    const icon = document.getElementById('refresh-icon');
+    icon.classList.add('spinner');
+    btn.disabled = true;
+    await loadWorkspaces(false);
+    icon.classList.remove('spinner');
+    btn.disabled = false;
+  }
+
+  // -- Render ---------------------------------------------------------------
+
+  function renderGrid() {
+    const loading = document.getElementById('loading');
+    const empty   = document.getElementById('empty');
+    const grid    = document.getElementById('grid');
+
+    loading.classList.add('hidden');
+
+    if (_workspaces.length === 0) {
+      empty.classList.remove('hidden');
+      grid.style.display = 'none';
+      return;
+    }
+
+    empty.classList.add('hidden');
+    grid.style.display = 'block';
+    document.getElementById('ws-tbody').innerHTML = _workspaces.map(rowHTML).join('');
+  }
+
+  function rowHTML(ws) {
+    const name = esc(ws.name);
+
+    const statusDot = ws.running
+      ? `<span class="w-2 h-2 rounded-full bg-emerald-400 pulse-dot shrink-0" title="Running"></span>`
+      : `<span class="w-2 h-2 rounded-full bg-zinc-600 shrink-0" title="Stopped"></span>`;
+
+    const resCell = (ws.running && ws.mem_mb != null)
+      ? `<div class="flex flex-col gap-0.5 text-xs font-mono text-zinc-400">
+           <span class="flex items-center gap-1" title="RAM (process tree)">
+             <svg class="w-3 h-3 text-zinc-500 shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
+               <path stroke-linecap="round" stroke-linejoin="round" d="M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v11.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375m16.5 2.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125m16.5 2.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125"/>
+             </svg>
+             ${ws.mem_mb} MB
+           </span>
+           <span class="flex items-center gap-1" title="CPU% since last refresh">
+             <svg class="w-3 h-3 text-zinc-500 shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
+               <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 3v1.5M4.5 8.25H3m18 0h-1.5M4.5 12H3m18 0h-1.5m-15 3.75H3m18 0h-1.5M8.25 19.5V21M12 3v1.5m0 15V21m3.75-18v1.5m0 15V21m-9-1.5h10.5a2.25 2.25 0 002.25-2.25V6.75a2.25 2.25 0 00-2.25-2.25H6.75A2.25 2.25 0 004.5 6.75v10.5a2.25 2.25 0 002.25 2.25zm.75-12h9v9h-9v-9z"/>
+             </svg>
+             ${ws.cpu_pct}%
+           </span>
+         </div>`
+      : `<span class="text-xs text-zinc-700">—</span>`;
+
+    const primaryBtn = ws.running
+      ? `<a href="${esc(ws.url)}" target="_blank" rel="noopener noreferrer"
+           class="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium px-2.5 py-1.5 rounded-lg transition-colors">
+           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+             <path stroke-linecap="round" stroke-linejoin="round"
+               d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25"/>
+           </svg>
+           Open
+         </a>`
+      : `<button onclick="actionStart('${name}')"
+           class="inline-flex items-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-medium px-2.5 py-1.5 rounded-lg transition-colors">
+           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+             <path stroke-linecap="round" stroke-linejoin="round"
+               d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.347a1.125 1.125 0 010 1.972l-11.54 6.347a1.125 1.125 0 01-1.667-.986V5.653z"/>
+           </svg>
+           Start
+         </button>`;
+
+    const stopBtn = ws.running
+      ? `<button onclick="actionStop('${name}')" title="Stop"
+           class="p-1.5 text-zinc-500 hover:text-red-400 hover:bg-zinc-800 rounded-lg transition-colors">
+           <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+             <path stroke-linecap="round" stroke-linejoin="round"
+               d="M5.25 7.5A2.25 2.25 0 017.5 5.25h9a2.25 2.25 0 012.25 2.25v9a2.25 2.25 0 01-2.25 2.25h-9a2.25 2.25 0 01-2.25-2.25v-9z"/>
+           </svg>
+         </button>` : '';
+
+    return `
+      <tr class="row-enter border-b border-zinc-800/60 hover:bg-zinc-900/40 transition-colors last:border-0">
+        <td class="px-4 py-3">
+          <div class="flex items-center gap-2.5">
+            ${statusDot}
+            <div class="min-w-0">
+              <div class="font-medium text-zinc-100 truncate">${name}</div>
+              ${ws.description ? `<div class="text-xs text-zinc-500 truncate">${esc(ws.description)}</div>` : ''}
+            </div>
+          </div>
+        </td>
+        <td class="px-4 py-3 max-w-xs">
+          <span class="font-mono text-xs text-zinc-500 truncate block" title="${esc(ws.path)}">${esc(ws.path)}</span>
+        </td>
+        <td class="px-4 py-3">${resCell}</td>
+        <td class="px-4 py-3">
+          <div class="flex items-center justify-end gap-1">
+            ${primaryBtn}
+            ${stopBtn}
+            <button onclick="openLogDrawer('${name}')" title="Logs"
+              class="p-1.5 text-zinc-500 hover:text-indigo-400 hover:bg-zinc-800 rounded-lg transition-colors">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round"
+                  d="M6.75 7.5l3 2.25-3 2.25m4.5 0h3M3.75 21h16.5a1.5 1.5 0 001.5-1.5V5.25a1.5 1.5 0 00-1.5-1.5H3.75a1.5 1.5 0 00-1.5 1.5v14.25a1.5 1.5 0 001.5 1.5z"/>
+              </svg>
+            </button>
+            <button onclick="openDeleteModal('${name}')" title="Remove"
+              class="p-1.5 text-zinc-500 hover:text-red-400 hover:bg-zinc-800 rounded-lg transition-colors">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round"
+                  d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"/>
+              </svg>
+            </button>
+          </div>
+        </td>
+      </tr>`;
+  }
+
+  function esc(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  // -- Workspace actions -----------------------------------------------------
+
+  async function actionStart(name) {
+    try {
+      const { url } = await apiFetch('POST', `/workspaces/${name}/start`);
+      await loadWorkspaces(false);
+      if (url) window.open(url, '_blank', 'noopener,noreferrer');
+    } catch (e) { alert(`Start failed: ${e.message}`); }
+  }
+
+  async function actionStop(name) {
+    try {
+      await apiFetch('POST', `/workspaces/${name}/stop`);
+      await loadWorkspaces(false);
+    } catch (e) { alert(`Stop failed: ${e.message}`); }
+  }
+
+  // -- Create modal ----------------------------------------------------------
+
+  function setTab(tab) {
+    _activeTab = tab;
+    const tabs = ['empty', 'git', 'path'];
+    tabs.forEach(t => {
+      document.getElementById('tab-' + t).classList.toggle('bg-zinc-700', t === tab);
+      document.getElementById('tab-' + t).classList.toggle('text-white', t === tab);
+      document.getElementById('tab-' + t).classList.toggle('text-zinc-400', t !== tab);
+      const srcEl = document.getElementById('src-' + t);
+      t === tab ? srcEl.classList.remove('hidden') : srcEl.classList.add('hidden');
+    });
+  }
+
+  function openCreateModal() {
+    document.getElementById('create-modal').classList.remove('hidden');
+    document.getElementById('create-error').classList.add('hidden');
+    setTimeout(() => document.getElementById('c-name').focus(), 50);
+  }
+
+  function closeCreateModal() {
+    document.getElementById('create-modal').classList.add('hidden');
+    ['c-name','c-desc','c-git','c-path'].forEach(id => document.getElementById(id).value = '');
+    document.getElementById('c-autostart').checked = true;
+    document.getElementById('create-error').classList.add('hidden');
+    setTab('empty');
+  }
+
+  async function submitCreate() {
+    const name = document.getElementById('c-name').value.trim();
+    if (!name) { showCreateError('Name is required.'); return; }
+
+    const body = {
+      name,
+      description: document.getElementById('c-desc').value.trim(),
+      autostart: document.getElementById('c-autostart').checked,
+    };
+
+    if (_activeTab === 'git') {
+      body.git_url = document.getElementById('c-git').value.trim();
+      if (!body.git_url) { showCreateError('Git URL is required.'); return; }
+    } else if (_activeTab === 'path') {
+      body.path = document.getElementById('c-path').value.trim();
+      if (!body.path) { showCreateError('Path is required.'); return; }
+    }
+
+    const btn   = document.getElementById('create-btn');
+    const label = document.getElementById('create-btn-label');
+    const spin  = document.getElementById('create-spin');
+
+    btn.disabled = true;
+    label.textContent = _activeTab === 'git' ? 'Cloning…' : 'Creating…';
+    spin.classList.remove('hidden');
+
+    try {
+      const ws = await apiFetch('POST', '/workspaces', body);
+      closeCreateModal();
+      await loadWorkspaces(false);
+      if (ws.url) window.open(ws.url, '_blank', 'noopener,noreferrer');
+    } catch (e) {
+      showCreateError(e.message);
+    } finally {
+      btn.disabled = false;
+      label.textContent = 'Create';
+      spin.classList.add('hidden');
+    }
+  }
+
+  function showCreateError(msg) {
+    const el = document.getElementById('create-error');
+    el.textContent = msg;
+    el.classList.remove('hidden');
+  }
+
+  // -- Delete modal ----------------------------------------------------------
+
+  function openDeleteModal(name) {
+    _deleteTarget = name;
+    document.getElementById('del-name').textContent = name;
+    document.getElementById('del-files').checked = false;
+    document.getElementById('delete-modal').classList.remove('hidden');
+  }
+
+  function closeDeleteModal() {
+    document.getElementById('delete-modal').classList.add('hidden');
+    _deleteTarget = null;
+  }
+
+  async function confirmDelete() {
+    if (!_deleteTarget) return;
+    const deleteFiles = document.getElementById('del-files').checked;
+    try {
+      await apiFetch('DELETE', `/workspaces/${_deleteTarget}?delete_files=${deleteFiles}`);
+      closeDeleteModal();
+      await loadWorkspaces(false);
+    } catch (e) { alert(`Delete failed: ${e.message}`); }
+  }
+
+  // -- Keyboard shortcuts ----------------------------------------------------
+
+  document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { closeCreateModal(); closeDeleteModal(); closeLogDrawer(); }
+    if (e.key === 'Enter' && !document.getElementById('create-modal').classList.contains('hidden')) {
+      submitCreate();
+    }
+  });
+
+  // -- Log Drawer ------------------------------------------------------------------
+
+  let _logES = null;
+  let _logLines = [];
+  let _logWs = null;
+  let _logRetryTimer = null;
+
+  function _clearLogOutput() {
+    const out = document.getElementById('log-output');
+    Array.from(out.children).forEach(c => { if (c.id !== 'log-empty-msg') c.remove(); });
+  }
+
+  function openLogDrawer(name) {
+    _logWs = name;
+    _logLines = [];
+    document.getElementById('log-title').textContent = name + '  ·  logs';
+    _clearLogOutput();
+    document.getElementById('log-count').textContent = '';
+    document.getElementById('log-live').classList.add('hidden');
+    document.getElementById('log-disc').classList.add('hidden');
+    document.getElementById('log-empty-msg').classList.remove('hidden');
+    document.getElementById('log-drawer').classList.remove('hidden');
+    _connectLog(name);
+  }
+
+  function closeLogDrawer() {
+    document.getElementById('log-drawer').classList.add('hidden');
+    _disconnectLog();
+    _logWs = null;
+  }
+
+  function _connectLog(name) {
+    _disconnectLog();
+    const es = new EventSource('/api/workspaces/' + encodeURIComponent(name) + '/logs/stream');
+    _logES = es;
+
+    es.onopen = () => {
+      document.getElementById('log-live').classList.remove('hidden');
+      document.getElementById('log-disc').classList.add('hidden');
+    };
+
+    es.onmessage = e => {
+      _appendLogLine(JSON.parse(e.data));
+    };
+
+    es.onerror = () => {
+      document.getElementById('log-live').classList.add('hidden');
+      document.getElementById('log-disc').classList.remove('hidden');
+      _disconnectLog();
+      if (_logWs) {
+        clearTimeout(_logRetryTimer);
+        _logRetryTimer = setTimeout(() => { if (_logWs) _connectLog(_logWs); }, 3000);
+      }
+    };
+  }
+
+  function _disconnectLog() {
+    if (_logES) { _logES.close(); _logES = null; }
+    clearTimeout(_logRetryTimer);
+  }
+
+  function _lineClass(text) {
+    const t = text.toLowerCase();
+    if (/\b(error|fatal|exception|traceback)\b/.test(t)) return 'text-red-400';
+    if (/\bwarn(ing)?\b/.test(t)) return 'text-amber-300';
+    if (/\bdebug\b/.test(t)) return 'text-zinc-600';
+    return 'text-zinc-400';
+  }
+
+  function _appendLogLine(text) {
+    const output = document.getElementById('log-output');
+    const div = document.createElement('div');
+    div.className = _lineClass(text);
+    div.textContent = text;
+    output.appendChild(div);
+    _logLines.push(text);
+
+    // Cap at 5000 rendered lines
+    if (_logLines.length > 5000) {
+      _logLines.shift();
+      const first = Array.from(output.children).find(c => c.id !== 'log-empty-msg');
+      if (first) output.removeChild(first);
+    }
+
+    document.getElementById('log-count').textContent = _logLines.length + ' lines';
+    document.getElementById('log-empty-msg').classList.add('hidden');
+
+    if (document.getElementById('log-follow').checked) {
+      output.scrollTop = output.scrollHeight;
+    }
+  }
+
+  function clearLogView() {
+    _logLines = [];
+    _clearLogOutput();
+    document.getElementById('log-count').textContent = '';
+    document.getElementById('log-empty-msg').classList.remove('hidden');
+    // Also truncate on server
+    if (_logWs) apiFetch('DELETE', '/workspaces/' + encodeURIComponent(_logWs) + '/logs').catch(() => {});
+  }
+
+  function copyLogs(btn) {
+    if (!_logLines.length) return;
+    navigator.clipboard.writeText(_logLines.join('\n')).then(() => {
+      const orig = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => { btn.textContent = orig; }, 1500);
+    }).catch(() => {});
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    const handle = document.getElementById('log-resize-handle');
+    const drawer = document.getElementById('log-drawer');
+    if (!handle || !drawer) return;
+    let startY, startH;
+    handle.addEventListener('mousedown', e => {
+      startY = e.clientY;
+      startH = drawer.offsetHeight;
+      document.body.style.userSelect = 'none';
+      const onMove = ev => {
+        const delta = startY - ev.clientY;
+        const newH = Math.max(160, Math.min(window.innerHeight * 0.86, startH + delta));
+        drawer.style.height = newH + 'px';
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', () => {
+        document.removeEventListener('mousemove', onMove);
+        document.body.style.userSelect = '';
+      }, { once: true });
+    });
+  });
+
+  // -- Init --------------------------------------------------------------------------
+  loadStatus();
+  loadWorkspaces(true);
+</script>
+
+<!-- -- Log Drawer --------------------------------------------------------------- -->
+<div id="log-drawer" class="hidden fixed inset-x-0 bottom-0 z-40 flex flex-col bg-[#0c0c0e] border-t border-zinc-800"
+     style="height:44vh;min-height:180px;max-height:86vh">
+
+  <!-- Drag resize handle -->
+  <div id="log-resize-handle"
+       class="absolute inset-x-0 -top-1.5 h-3 cursor-ns-resize flex items-center justify-center group z-10">
+    <div class="w-10 h-0.5 rounded-full bg-zinc-700 group-hover:bg-indigo-500 transition-colors"></div>
+  </div>
+
+  <!-- Toolbar -->
+  <div class="flex items-center gap-2 px-4 py-2 border-b border-zinc-800 select-none shrink-0 flex-wrap gap-y-1.5">
+    <!-- Terminal icon -->
+    <svg class="w-3.5 h-3.5 text-zinc-500 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+      <path stroke-linecap="round" stroke-linejoin="round"
+        d="M6.75 7.5l3 2.25-3 2.25m4.5 0h3M3.75 21h16.5a1.5 1.5 0 001.5-1.5V5.25a1.5 1.5 0 00-1.5-1.5H3.75a1.5 1.5 0 00-1.5 1.5v14.25a1.5 1.5 0 001.5 1.5z"/>
+    </svg>
+    <span id="log-title" class="text-xs font-mono text-zinc-200 font-medium mr-1">logs</span>
+
+    <!-- Live indicator -->
+    <span id="log-live" class="hidden inline-flex items-center gap-1 text-xs text-emerald-400">
+      <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse-dot"></span>live
+    </span>
+    <!-- Disconnected indicator -->
+    <span id="log-disc" class="hidden text-xs text-zinc-500">reconnecting…</span>
+
+    <!-- Right-side controls -->
+    <span class="ml-auto text-xs text-zinc-600 tabular-nums" id="log-count"></span>
+
+    <label class="flex items-center gap-1.5 cursor-pointer select-none">
+      <input id="log-follow" type="checkbox" checked class="w-3.5 h-3.5">
+      <span class="text-xs text-zinc-500">Follow</span>
+    </label>
+
+    <button onclick="clearLogView()"
+      class="text-xs text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 px-2 py-0.5 rounded transition-colors">
+      Clear
+    </button>
+    <button onclick="copyLogs(this)"
+      class="text-xs text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 px-2 py-0.5 rounded transition-colors">
+      Copy
+    </button>
+    <button onclick="closeLogDrawer()"
+      class="text-zinc-600 hover:text-zinc-300 hover:bg-zinc-800 p-1 rounded transition-colors">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+      </svg>
+    </button>
+  </div>
+
+  <!-- Log output -->
+  <div id="log-output"
+       class="relative flex-1 overflow-y-auto px-4 py-2 font-mono text-xs leading-[1.65] space-y-px">
+    <!-- Empty placeholder -->
+    <div id="log-empty-msg"
+         class="absolute inset-0 flex items-center justify-center pointer-events-none">
+      <span class="text-zinc-700">No logs yet — start the workspace to see output</span>
+    </div>
+  </div>
+</div>
+</body>
+</html>
