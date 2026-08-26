@@ -29,6 +29,28 @@ Non-Linux hosts (e.g. a Windows/macOS dev machine) degrade gracefully: unavailab
 - **Auto-restart** previously-running workspaces when the manager reboots
 - Live per-workspace log streaming
 
+### File explorer (Files tab)
+
+A **host-level** file browser that runs as the OS user the manager runs as — separate from the per-workspace explorer code-server already gives you.
+
+- Browse starting at the app user's **home** directory; navigate up to `/` and anywhere that user can read (path is shown in the bar)
+- **View / edit** text files inline (files over 1 MB and binaries are flagged, not shown — use Download)
+- **Download** any file, **upload** into the current folder
+- **New folder**, **rename**, and **delete** (recursive for folders)
+
+> The explorer is **unauthenticated** and roams the whole filesystem as the app user — see [Security posture](#security-posture) below.
+
+### Terminal (Terminal tab, Linux only)
+
+A browser terminal that is really a **web SSH client** — authentication is delegated to SSH itself, so there is no unauthenticated shell.
+
+- **New session** opens a real `ssh` connection (default host `127.0.0.1`, i.e. this Pi) inside a server-side PTY, bridged to [xterm.js](https://xtermjs.org/) over a WebSocket
+- The password, key passphrase, and host-key fingerprint prompts appear **in the terminal** — the app never sees or stores a password
+- Sessions are **server-side and shared**: they survive page reloads and can be re-attached from another device; `exit`/logout ends them, or use the **Close** button
+- Requires an SSH server on the target (`sudo apt install openssh-server && sudo systemctl enable --now ssh`) and the `ssh` client on the host (ships with Raspberry Pi OS)
+
+The tab is hidden on non-Linux hosts (the terminal uses the stdlib `pty` module, which is Linux/Unix only).
+
 ## Prerequisites
 
 ```bash
@@ -65,6 +87,7 @@ All settings are environment variables (set them in the service or before runnin
 |---|---|---|
 | `PORT` | `3000` | Port the manager UI listens on |
 | `WORKSPACES_DIR` | `~/workspaces` | Where new workspace folders are created |
+| `FILE_ROOT` | `~` (home) | Directory the Files tab opens at. **Not a jail** — navigation can still roam anywhere the app user can read |
 | `BASE_PORT` | `8090` | First port to allocate for code-server |
 | `MAX_PORT` | `8190` | Last port in the allocation range |
 | `CODE_SERVER_BIN` | `code-server` | Path or name of the code-server binary |
@@ -125,26 +148,32 @@ Replace `pi` with the user the service runs as. (Alternatively, run the unit as 
 
 ```
 workspace-manager/
-├-- main.py            # FastAPI backend — workspaces + /api/system/* + Jinja render
+├-- main.py            # FastAPI backend — workspaces + /api/system|files|terminal/* + Jinja render
 ├-- sysinfo.py         # Metric collectors (/proc, /sys, vcgencmd) + control helpers
 ├-- templates/         # Jinja2 templates (server-rendered shell)
 │   ├-- base.html      #   HTML head (Tailwind CDN + styles.css) + blocks
-│   ├-- index.html     #   extends base; includes the partials + boot script
+│   ├-- index.html     #   extends base; includes the partials + boot script (+ xterm CDN)
 │   ├-- macros.html    #   reusable card() shell macro
-│   └-- partials/      #   _nav, _dashboard, _workspaces, _modals, _log_drawer
+│   └-- partials/      #   _nav, _dashboard, _workspaces, _files, _terminal, _modals, _log_drawer
 ├-- static/
-│   ├-- app.js         # Client logic — polls /api/system/*, renders gauges/sparklines
-│   └-- styles.css     # Keyframes, responsive workspace-table rules, scrollbars
-├-- requirements.txt   # fastapi + uvicorn + jinja2 (psutil optional, not required)
+│   ├-- app.js         # Client logic — polls /api/system/*, files explorer, xterm.js SSH terminal
+│   └-- styles.css     # Keyframes, responsive workspace/files-table rules, xterm sizing, scrollbars
+├-- requirements.txt   # fastapi + uvicorn + jinja2 + python-multipart (psutil optional, not required)
 ├-- start.sh           # Quick-start script
 └-- install.sh         # Auto-install as systemd service
 ```
 
-## Security note
+> The Files explorer (uploads) needs `python-multipart`; the Terminal uses stdlib `pty` plus the WebSocket support already bundled with `uvicorn[standard]`. xterm.js loads from a CDN — no build step, matching the Tailwind-CDN approach.
 
-By default, `CODE_SERVER_AUTH=none` — any device on your network can access any workspace without a password. This is fine for a home/private LAN. To require a password, set `CODE_SERVER_AUTH=password` and configure code-server's password via its own `~/.config/code-server/config.yaml`.
+## Security posture
 
-The same "trusted LAN" assumption applies to the [system controls](#system-controls) — see that section if reboot/shutdown-by-anyone-on-the-network isn't acceptable for your setup.
+The manager is built for a **trusted LAN** and has **no application-level authentication** — the same assumption behind `CODE_SERVER_AUTH=none` and the [system controls](#system-controls). Know what that means for each feature:
+
+- **Workspaces / code-server** — by default `CODE_SERVER_AUTH=none`, so any device on your network can open any workspace without a password. Set `CODE_SERVER_AUTH=password` and configure code-server's own `~/.config/code-server/config.yaml` to require one.
+- **Files tab** — the file API is **unauthenticated** and runs as the app OS user across the whole LAN. Anyone who can reach the manager can **read, write, upload, and delete any file that user can**, anywhere on the filesystem (there is intentionally no jail). This is the largest blast radius in the app. If that isn't acceptable, put the manager behind an authenticating reverse proxy or restrict network access.
+- **Terminal tab** — this is the **safest** part: it never accepts a password itself. Creating a session spawns the real `ssh` client, so a valid SSH credential on the target host is required and authentication is handled entirely by SSH. The WebSocket is same-origin (served from the same host); no cross-origin access is enabled.
+
+For a hostile or shared network, the recommended posture is: `ENABLE_SYSTEM_CONTROLS=0`, `CODE_SERVER_AUTH=password`, and the manager behind an authenticating reverse proxy (or firewalled to trusted hosts).
 
 ## Accessing from other devices
 

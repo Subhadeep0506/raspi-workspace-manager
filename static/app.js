@@ -34,28 +34,43 @@ function toast(msg) {
 }
 
 // -- Tabs -----------------------------------------------------------------
+const TABS = ['system', 'workspaces', 'files', 'terminal'];
+const TAB_ACTIONS = { workspaces: 'ws-actions', files: 'files-actions', terminal: 'term-actions' };
+let _mainTab = 'system';
+let _filesLoaded = false;
+
 function showTab(tab) {
+  // Fall back to the dashboard if a tab isn't present (e.g. Terminal is hidden
+  // on non-Linux hosts).
+  if (!document.getElementById('view-' + tab)) tab = 'system';
+  _mainTab = tab;
   _systemActive = (tab === 'system');
-  document.getElementById('view-system').classList.toggle('hidden', tab !== 'system');
-  document.getElementById('view-workspaces').classList.toggle('hidden', tab !== 'workspaces');
-  document.getElementById('ws-actions').classList.toggle('hidden', tab !== 'workspaces');
-  document.getElementById('ws-actions').classList.toggle('flex', tab === 'workspaces');
 
   const on = 'bg-zinc-700 text-white', off = 'text-zinc-400 hover:text-zinc-200';
-  document.getElementById('tabbtn-system').className =
-    'flex-1 sm:flex-none px-3 py-1.5 rounded-md text-sm font-medium transition-colors ' + (tab === 'system' ? on : off);
-  document.getElementById('tabbtn-workspaces').className =
-    'flex-1 sm:flex-none px-3 py-1.5 rounded-md text-sm font-medium transition-colors ' + (tab === 'workspaces' ? on : off);
+  const btnBase = 'flex-1 sm:flex-none px-3 py-1.5 rounded-md text-sm font-medium transition-colors ';
+  for (const t of TABS) {
+    const view = document.getElementById('view-' + t);
+    if (view) view.classList.toggle('hidden', t !== tab);
+    const btn = document.getElementById('tabbtn-' + t);
+    if (btn) btn.className = btnBase + (t === tab ? on : off);
+  }
+  // Contextual nav action groups (shown only on their own tab).
+  for (const t in TAB_ACTIONS) {
+    const el = document.getElementById(TAB_ACTIONS[t]);
+    if (!el) continue;
+    el.classList.toggle('hidden', t !== tab);
+    el.classList.toggle('flex', t === tab);
+  }
 
   if (location.hash.slice(1) !== tab) history.replaceState(null, '', '#' + tab);
 
-  if (tab === 'system') {
-    if (!_info) loadInfo();
-    startPolling();
-  } else {
-    stopPolling();
-    if (!_wsLoaded) loadWorkspaces(true);
-  }
+  // Dashboard polling runs only on the system tab.
+  if (tab === 'system') { if (!_info) loadInfo(); startPolling(); }
+  else stopPolling();
+
+  if (tab === 'workspaces' && !_wsLoaded) loadWorkspaces(true);
+  else if (tab === 'files' && !_filesLoaded) { _filesLoaded = true; loadFiles(); }
+  else if (tab === 'terminal') { loadTermSessions(); refitTerm(); }
 }
 
 // -- Status ---------------------------------------------------------------
@@ -69,6 +84,7 @@ async function loadStatus() {
     document.getElementById('ws-dir-label').textContent = s.workspaces_dir;
     if (!s.code_server_found) document.getElementById('cs-warn').classList.remove('hidden');
     _controls = !!s.controls_enabled;
+    _defaultUser = s.default_user || '';
   } catch {}
 }
 
@@ -412,14 +428,106 @@ function procTable(title, list) {
   return `<div><div class="text-xs text-zinc-500 mb-1.5">${title}</div>
     <table class="w-full text-xs"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
 }
+// -- Full "All processes" table (scrollable, sortable, filterable) --------
+const _PROC_LABELS = { pid: 'pid', name: 'name', user: 'user', state: 'st', cpu: 'cpu', mem: 'mem' };
+const _PROC_TEXT_KEYS = { name: 1, user: 1, state: 1 };
+let _procSort = { key: 'cpu', dir: -1 };   // dir: -1 = descending, 1 = ascending
+let _procFilter = '';
+
+function procAllRow(p) {
+  const killBtn = _controls
+    ? `<button onclick="killProc(${p.pid})" title="Kill process" class="text-zinc-600 hover:text-red-400 transition-colors px-1">
+         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+       </button>` : '';
+  return `<tr class="border-b border-zinc-800/40 last:border-0 hover:bg-zinc-800/30">
+    <td class="px-2 py-1 font-mono text-zinc-500 tabular-nums">${p.pid}</td>
+    <td class="px-2 py-1 text-zinc-300 truncate max-w-[160px]" title="${esc(p.name)}">${esc(p.name)}</td>
+    <td class="px-2 py-1 text-zinc-500 truncate max-w-[90px] hidden sm:table-cell">${esc(p.user || '')}</td>
+    <td class="px-2 py-1 text-center text-zinc-500 hidden sm:table-cell" title="state">${esc(p.state || '')}</td>
+    <td class="px-2 py-1 text-right font-mono tabular-nums ${p.cpu != null && p.cpu >= 50 ? 'text-amber-300' : 'text-zinc-400'}">${p.cpu == null ? '—' : p.cpu.toFixed(0) + '%'}</td>
+    <td class="px-2 py-1 text-right font-mono text-zinc-400 tabular-nums">${fmtBytes(p.mem)}</td>
+    <td class="px-1 py-1 text-right">${killBtn}</td>
+  </tr>`;
+}
+
+function renderProcAll() {
+  const tbody = document.getElementById('proc-all-tbody');
+  if (!tbody) return;
+  const all = (_lastMetrics && _lastMetrics.processes && _lastMetrics.processes.all) || [];
+  const f = _procFilter.trim().toLowerCase();
+  const list = (f
+    ? all.filter(p => String(p.pid).includes(f)
+        || (p.name || '').toLowerCase().includes(f)
+        || (p.user || '').toLowerCase().includes(f))
+    : all.slice());
+  const k = _procSort.key, dir = _procSort.dir;
+  list.sort((a, b) => {
+    if (_PROC_TEXT_KEYS[k]) {
+      const av = (a[k] || '').toLowerCase(), bv = (b[k] || '').toLowerCase();
+      return av < bv ? -dir : av > bv ? dir : a.pid - b.pid;
+    }
+    const av = a[k] == null ? -1 : a[k], bv = b[k] == null ? -1 : b[k];
+    return (av - bv) * dir || a.pid - b.pid;
+  });
+  // preserve scroll position across the ~2s re-render
+  const scroll = document.getElementById('proc-all-scroll');
+  const top = scroll ? scroll.scrollTop : 0;
+  tbody.innerHTML = list.length
+    ? list.map(procAllRow).join('')
+    : '<tr><td colspan="7" class="py-3 text-center text-zinc-600">no matching processes</td></tr>';
+  if (scroll) scroll.scrollTop = top;
+  // sort arrows on the headers
+  document.querySelectorAll('#proc-all-scroll th[data-sort]').forEach(th => {
+    const key = th.getAttribute('data-sort');
+    th.textContent = _PROC_LABELS[key] + (_procSort.key === key ? (_procSort.dir < 0 ? ' ↓' : ' ↑') : '');
+  });
+  const cnt = document.getElementById('proc-all-count');
+  if (cnt) cnt.textContent = f ? `${list.length} of ${all.length}` : `${all.length}`;
+}
+
 function renderProcCard(m) {
   const p = m.processes || {};
-  document.getElementById('proc-body').innerHTML = `
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-      ${procTable('Top by CPU', p.top_cpu)}
-      ${procTable('Top by memory', p.top_mem)}
-    </div>
-    <div class="text-xs text-zinc-500 mt-3 pt-2 border-t border-zinc-800/60">${p.total || 0} processes${p.states ? ' · ' + Object.entries(p.states).map(([s, c]) => c + s).join(' ') : ''}</div>`;
+  // Build the persistent shell once, so the filter input, focus and scroll
+  // position survive the ~2s polling re-renders. Later polls only update the
+  // dynamic rows/counts.
+  if (!document.getElementById('proc-all-tbody')) {
+    const th = key =>
+      `<th data-sort="${key}" class="${_PROC_TEXT_KEYS[key] || key === 'pid' ? 'text-left' : (key === 'state' ? 'text-center' : 'text-right')} font-medium px-2 py-1.5 cursor-pointer select-none hover:text-zinc-300${key === 'user' || key === 'state' ? ' hidden sm:table-cell' : ''}">${_PROC_LABELS[key]}</th>`;
+    document.getElementById('proc-body').innerHTML = `
+      <div id="proc-top" class="grid grid-cols-1 sm:grid-cols-2 gap-4"></div>
+      <div id="proc-summary" class="text-xs text-zinc-500 mt-3 pt-2 border-t border-zinc-800/60"></div>
+      <div class="mt-4 pt-3 border-t border-zinc-800/60">
+        <div class="flex items-center gap-2 mb-2 flex-wrap">
+          <span class="text-xs text-zinc-400 font-medium">All processes</span>
+          <span id="proc-all-count" class="text-[10px] text-zinc-600 tabular-nums"></span>
+          <input id="proc-filter" type="text" placeholder="filter name / user / pid" spellcheck="false"
+            class="ml-auto w-full sm:w-52 bg-zinc-800 border border-zinc-700 rounded-lg px-2.5 py-1 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder-zinc-600 transition">
+        </div>
+        <div id="proc-all-scroll" class="max-h-72 overflow-y-auto rounded-lg border border-zinc-800/60">
+          <table class="w-full text-xs">
+            <thead class="sticky top-0 z-10 bg-zinc-900 text-[10px] text-zinc-500 uppercase">
+              <tr>${th('pid')}${th('name')}${th('user')}${th('state')}${th('cpu')}${th('mem')}<th class="px-1"></th></tr>
+            </thead>
+            <tbody id="proc-all-tbody"></tbody>
+          </table>
+        </div>
+      </div>`;
+    const fi = document.getElementById('proc-filter');
+    fi.value = _procFilter;
+    fi.addEventListener('input', () => { _procFilter = fi.value; renderProcAll(); });
+    document.querySelectorAll('#proc-all-scroll th[data-sort]').forEach(el => {
+      el.addEventListener('click', () => {
+        const key = el.getAttribute('data-sort');
+        if (_procSort.key === key) _procSort.dir *= -1;
+        else _procSort = { key, dir: _PROC_TEXT_KEYS[key] ? 1 : -1 };
+        renderProcAll();
+      });
+    });
+  }
+  document.getElementById('proc-top').innerHTML = procTable('Top by CPU', p.top_cpu) + procTable('Top by memory', p.top_mem);
+  document.getElementById('proc-summary').innerHTML =
+    `${p.total || 0} processes${p.states ? ' · ' + Object.entries(p.states).map(([s, c]) => c + s).join(' ') : ''}`;
+  renderProcAll();
 }
 
 // -- Controls -------------------------------------------------------------
@@ -659,8 +767,10 @@ async function confirmDelete() {
 }
 
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { closeCreateModal(); closeDeleteModal(); closeConfirm(); closeLogDrawer(); }
+  if (e.key === 'Escape') { closeCreateModal(); closeDeleteModal(); closeConfirm(); closeLogDrawer(); closeFileModal(); closeTermModal(); }
   if (e.key === 'Enter' && !document.getElementById('create-modal').classList.contains('hidden')) submitCreate();
+  const tm = document.getElementById('term-modal');
+  if (e.key === 'Enter' && tm && !tm.classList.contains('hidden')) submitTermSession();
 });
 
 // -- Log Drawer -----------------------------------------------------------
@@ -761,6 +871,387 @@ document.addEventListener('DOMContentLoaded', function () {
 
 document.addEventListener('visibilitychange', () => { if (!document.hidden && _systemActive) pollOnce(); });
 
+/* ======================================================================
+ *  FILES  (host-level explorer — open, runs as the app OS user)
+ * ==================================================================== */
+let _defaultUser = '';
+let _filesPath = null;      // current directory (absolute, from server)
+let _filesParent = null;    // parent of current dir (null at filesystem root)
+let _fileViewPath = null;   // path currently open in the viewer/editor
+
+// Icons (kept inline so the file table renders without extra requests).
+const _ICO_FOLDER = '<svg class="w-4 h-4 text-indigo-400 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z"/></svg>';
+const _ICO_FILE = '<svg class="w-4 h-4 text-zinc-500 shrink-0" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z"/></svg>';
+const _ICO_LINK = '<svg class="w-3 h-3 text-zinc-600 shrink-0" title="symlink" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.19 8.688a4.5 4.5 0 011.242 7.244l-4.5 4.5a4.5 4.5 0 01-6.364-6.364l1.757-1.757m13.35-.622l1.757-1.757a4.5 4.5 0 00-6.364-6.364l-4.5 4.5a4.5 4.5 0 001.242 7.244"/></svg>';
+const _FILE_ACT_CLS = 'flex items-center justify-center text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 p-1.5 rounded-lg transition-colors';
+
+// Join a directory + child name using the directory's own separator style so
+// the same code works on Linux (Pi) and Windows (dev box).
+function _joinPath(dir, name) {
+  const win = /\\/.test(dir) || /^[A-Za-z]:$/.test(dir);
+  const sep = win ? '\\' : '/';
+  if (dir.endsWith('/') || dir.endsWith('\\')) return dir + name;
+  return dir + sep + name;
+}
+function _baseName(p) { return p.split(/[\\/]/).filter(Boolean).pop() || p; }
+
+function showFilesError(msg) {
+  const el = document.getElementById('files-error');
+  el.textContent = msg; el.classList.remove('hidden');
+}
+function hideFilesError() { document.getElementById('files-error').classList.add('hidden'); }
+
+async function loadFiles(path) {
+  if (path === undefined) path = _filesPath; // refresh current dir
+  hideFilesError();
+  try {
+    const q = path ? ('?path=' + encodeURIComponent(path)) : '';
+    const data = await apiFetch('GET', '/files/list' + q);
+    _filesPath = data.path;
+    _filesParent = data.parent;
+    document.getElementById('files-path').textContent = data.path;
+    renderFiles(data);
+  } catch (e) {
+    showFilesError(e.message);
+  }
+}
+
+function renderFiles(data) {
+  const tbody = document.getElementById('files-tbody');
+  const empty = document.getElementById('files-empty');
+  const entries = data.entries || [];
+  empty.classList.toggle('hidden', entries.length > 0);
+  tbody.innerHTML = entries.map(e => fileRowHTML(e, data.path)).join('');
+}
+
+function fileRowHTML(e, dir) {
+  const full = _joinPath(dir, e.name);
+  const enc = encodeURIComponent(full);
+  const icon = e.is_dir ? _ICO_FOLDER : _ICO_FILE;
+  const link = e.is_symlink ? _ICO_LINK : '';
+  const name = `<button onclick="fileOpen('${enc}', ${e.is_dir ? 'true' : 'false'})" class="flex items-center gap-2 min-w-0 text-left ${e.is_dir ? 'text-zinc-100' : 'text-zinc-300'} hover:text-indigo-300 transition-colors">${icon}<span class="truncate">${esc(e.name)}</span>${link}</button>`;
+  const size = e.is_dir ? '<span class="text-zinc-600">—</span>' : fmtBytes(e.size);
+  const dl = e.is_dir ? '' :
+    `<a href="/api/files/download?path=${enc}" title="Download" class="${_FILE_ACT_CLS}"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg></a>`;
+  const actions = `<div class="flex items-center justify-end gap-1">${dl}
+    <button onclick="fileRename('${enc}')" title="Rename" class="${_FILE_ACT_CLS}"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z"/></svg></button>
+    <button onclick="fileDelete('${enc}', ${e.is_dir ? 'true' : 'false'})" title="Delete" class="${_FILE_ACT_CLS} hover:text-red-400"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"/></svg></button>
+  </div>`;
+  return `<tr class="border-b border-zinc-800/60 hover:bg-zinc-800/30">
+    <td class="px-4 py-2.5 max-w-0"><div class="truncate">${name}</div></td>
+    <td class="px-4 py-2.5 text-zinc-400 tabular-nums whitespace-nowrap">${size}</td>
+    <td class="px-4 py-2.5 text-zinc-500 text-xs whitespace-nowrap">${fmtDate(e.mtime)}</td>
+    <td class="px-4 py-2.5 text-zinc-600 font-mono text-xs whitespace-nowrap">${esc(e.mode || '')}</td>
+    <td class="px-4 py-2.5 ws-actions">${actions}</td>
+  </tr>`;
+}
+
+function fileOpen(enc, isDir) {
+  const p = decodeURIComponent(enc);
+  if (isDir) loadFiles(p);
+  else openFileViewer(p);
+}
+
+function fileGoUp() { if (_filesParent) loadFiles(_filesParent); }
+
+function fileMkdir() {
+  if (!_filesPath) return;
+  const name = (prompt('New folder name:') || '').trim();
+  if (!name) return;
+  apiFetch('POST', '/files/mkdir', { path: _joinPath(_filesPath, name) })
+    .then(() => { toast('Folder created'); loadFiles(); })
+    .catch(e => toast('Create failed: ' + e.message));
+}
+
+function fileRename(enc) {
+  const p = decodeURIComponent(enc);
+  const base = _baseName(p);
+  const next = (prompt('Rename to:', base) || '').trim();
+  if (!next || next === base) return;
+  const dir = p.slice(0, p.length - base.length); // keeps trailing separator
+  apiFetch('POST', '/files/rename', { src: p, dst: dir + next })
+    .then(() => { toast('Renamed'); loadFiles(); })
+    .catch(e => toast('Rename failed: ' + e.message));
+}
+
+function fileDelete(enc, isDir) {
+  const p = decodeURIComponent(enc);
+  const base = _baseName(p);
+  openConfirm(
+    'Delete ' + (isDir ? 'folder' : 'file'),
+    'Permanently delete "' + base + '"' + (isDir ? ' and everything inside it?' : '?'),
+    async () => {
+      try {
+        await apiFetch('DELETE', '/files?path=' + encodeURIComponent(p) + (isDir ? '&recursive=true' : ''));
+        toast('Deleted'); loadFiles();
+      } catch (e) { toast('Delete failed: ' + e.message); }
+    },
+    true
+  );
+}
+
+function triggerUpload() { document.getElementById('files-upload').click(); }
+
+async function fileUpload(input) {
+  const file = input.files && input.files[0];
+  if (!file || !_filesPath) { input.value = ''; return; }
+  const fd = new FormData();
+  fd.append('path', _filesPath);
+  fd.append('file', file);
+  try {
+    const res = await fetch('/api/files/upload', { method: 'POST', body: fd });
+    if (!res.ok) {
+      let detail; try { detail = (await res.json()).detail; } catch {}
+      throw new Error(detail || ('HTTP ' + res.status));
+    }
+    toast('Uploaded ' + file.name); loadFiles();
+  } catch (e) {
+    toast('Upload failed: ' + e.message);
+  } finally {
+    input.value = '';
+  }
+}
+
+// -- File viewer / editor modal --
+async function openFileViewer(path) {
+  try {
+    const data = await apiFetch('GET', '/files/read?path=' + encodeURIComponent(path));
+    _fileViewPath = data.path;
+    document.getElementById('file-modal-title').textContent = _baseName(data.path);
+    document.getElementById('file-modal-path').textContent = data.path;
+    const ta = document.getElementById('file-content');
+    const notice = document.getElementById('file-notice');
+    const saveBtn = document.getElementById('file-save-btn');
+    const dl = document.getElementById('file-download-link');
+    dl.href = '/api/files/download?path=' + encodeURIComponent(data.path);
+    if (data.binary || data.truncated) {
+      ta.classList.add('hidden'); ta.value = '';
+      notice.textContent = data.binary
+        ? 'Binary file — preview not available. Use Download to fetch it.'
+        : 'File is larger than 1 MB — not shown here. Use Download to fetch it.';
+      notice.classList.remove('hidden');
+      saveBtn.classList.add('hidden');
+    } else {
+      notice.classList.add('hidden');
+      ta.value = data.content || '';
+      ta.classList.remove('hidden');
+      saveBtn.classList.remove('hidden');
+    }
+    document.getElementById('file-modal').classList.remove('hidden');
+  } catch (e) {
+    toast('Open failed: ' + e.message);
+  }
+}
+
+function closeFileModal() {
+  const m = document.getElementById('file-modal');
+  if (m) m.classList.add('hidden');
+  _fileViewPath = null;
+}
+
+async function saveFile() {
+  if (!_fileViewPath) return;
+  const content = document.getElementById('file-content').value;
+  const btn = document.getElementById('file-save-btn');
+  btn.disabled = true;
+  try {
+    await apiFetch('PUT', '/files/write', { path: _fileViewPath, content });
+    toast('Saved'); closeFileModal(); loadFiles();
+  } catch (e) {
+    toast('Save failed: ' + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* ======================================================================
+ *  TERMINAL  (web SSH client — PTY on the server, xterm.js in the browser)
+ * ==================================================================== */
+let _term = null;         // xterm Terminal instance (created lazily, reused)
+let _termFit = null;      // FitAddon
+let _termWs = null;       // active WebSocket
+let _termSid = null;      // id of the attached session
+let _termSessions = [];
+
+function _termLabel(s) {
+  if (!s) return '';
+  return (s.user ? s.user + '@' : '') + s.host + (s.port && s.port !== 22 ? ':' + s.port : '');
+}
+
+async function loadTermSessions() {
+  try {
+    const data = await apiFetch('GET', '/terminal/sessions');
+    _termSessions = data.sessions || [];
+    renderTermSessions();
+  } catch { /* terminal may be unavailable; ignore */ }
+}
+
+function renderTermSessions() {
+  const box = document.getElementById('term-sessions');
+  const empty = document.getElementById('term-sessions-empty');
+  if (!box) return;
+  empty.classList.toggle('hidden', _termSessions.length > 0);
+  box.innerHTML = _termSessions.map(s => {
+    const active = s.id === _termSid;
+    return `<div class="flex items-center gap-1 rounded-lg px-2 py-1.5 ${active ? 'bg-indigo-600/20 border border-indigo-500/40' : 'bg-zinc-800/60 border border-transparent hover:bg-zinc-800'}">
+      <button onclick="attachTerm('${s.id}')" class="flex-1 min-w-0 text-left">
+        <div class="truncate text-sm font-mono ${active ? 'text-indigo-200' : 'text-zinc-200'}">${esc(_termLabel(s))}</div>
+        <div class="text-[10px] text-zinc-500">${fmtDate(s.created)}</div>
+      </button>
+      ${active ? '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse-dot shrink-0"></span>' : ''}
+      <button onclick="closeTerm('${s.id}')" title="Close session" class="shrink-0 text-zinc-500 hover:text-red-400 p-1 rounded transition-colors">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+      </button>
+    </div>`;
+  }).join('');
+}
+
+function openTermModal() {
+  const m = document.getElementById('term-modal');
+  if (!m) return;
+  document.getElementById('term-error').classList.add('hidden');
+  const u = document.getElementById('t-user');
+  if (u && !u.value && _defaultUser) u.value = _defaultUser;
+  m.classList.remove('hidden');
+  setTimeout(() => { const h = document.getElementById('t-host'); if (h) h.focus(); }, 30);
+}
+
+function closeTermModal() {
+  const m = document.getElementById('term-modal');
+  if (m) m.classList.add('hidden');
+}
+
+async function submitTermSession() {
+  const host = (document.getElementById('t-host').value || '').trim() || '127.0.0.1';
+  const user = (document.getElementById('t-user').value || '').trim();
+  const port = parseInt(document.getElementById('t-port').value, 10) || 22;
+  const btn = document.getElementById('term-connect-btn');
+  const spin = document.getElementById('term-connect-spin');
+  const label = document.getElementById('term-connect-label');
+  const err = document.getElementById('term-error');
+  err.classList.add('hidden');
+  btn.disabled = true; spin.classList.remove('hidden'); label.textContent = 'Connecting…';
+  try {
+    const d = _termDims();
+    const s = await apiFetch('POST', '/terminal/sessions', {
+      host, user: user || null, port, cols: d.cols, rows: d.rows,
+    });
+    closeTermModal();
+    await loadTermSessions();
+    attachTerm(s.id);
+  } catch (e) {
+    err.textContent = e.message; err.classList.remove('hidden');
+  } finally {
+    btn.disabled = false; spin.classList.add('hidden'); label.textContent = 'Connect';
+  }
+}
+
+function ensureTerm() {
+  if (_term) return _term;
+  if (!window.Terminal) return null;
+  _term = new window.Terminal({
+    cursorBlink: true,
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+    fontSize: 13,
+    scrollback: 5000,
+    theme: { background: '#0c0c0e', foreground: '#e4e4e7' },
+  });
+  if (window.FitAddon) {
+    _termFit = new window.FitAddon.FitAddon();
+    _term.loadAddon(_termFit);
+  }
+  _term.open(document.getElementById('term-xterm'));
+  _term.onData(d => {
+    if (_termWs && _termWs.readyState === 1) {
+      _termWs.send(JSON.stringify({ type: 'input', data: d }));
+    }
+  });
+  return _term;
+}
+
+function _termDims() {
+  if (_term && _termFit) {
+    try { _termFit.fit(); } catch {}
+    return { cols: _term.cols, rows: _term.rows };
+  }
+  return { cols: 80, rows: 24 };
+}
+
+function sendTermResize() {
+  if (!_term || !_termWs || _termWs.readyState !== 1) return;
+  const d = _termDims();
+  _termWs.send(JSON.stringify({ type: 'resize', cols: d.cols, rows: d.rows }));
+}
+
+function refitTerm() {
+  if (!_term || !_termFit || _mainTab !== 'terminal') return;
+  // Container must be visible for FitAddon to measure it, so defer a tick.
+  setTimeout(() => { try { _termFit.fit(); sendTermResize(); } catch {} }, 40);
+}
+
+function setTermStatus(connected) {
+  const live = document.getElementById('term-live');
+  const disc = document.getElementById('term-disc');
+  if (live) live.classList.toggle('hidden', !connected);
+  if (disc) disc.classList.toggle('hidden', connected);
+}
+
+function attachTerm(id) {
+  document.getElementById('term-placeholder').classList.add('hidden');
+  document.getElementById('term-xterm').classList.remove('hidden');
+  const term = ensureTerm();
+  if (!term) { toast('Terminal unavailable in this browser'); return; }
+
+  if (_termWs) { try { _termWs.close(); } catch {} _termWs = null; }
+  _termSid = id;
+  term.reset();
+  const sess = _termSessions.find(s => s.id === id);
+  document.getElementById('term-title').textContent = sess ? _termLabel(sess) : id;
+  renderTermSessions();
+  refitTerm();
+
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(proto + '://' + location.host + '/api/terminal/sessions/' + id + '/attach');
+  ws.binaryType = 'arraybuffer';
+  _termWs = ws;
+  ws.onopen = () => { setTermStatus(true); sendTermResize(); term.focus(); };
+  ws.onmessage = ev => {
+    if (typeof ev.data === 'string') term.write(ev.data);
+    else term.write(new Uint8Array(ev.data));
+  };
+  ws.onclose = () => {
+    if (_termWs === ws) { setTermStatus(false); _termWs = null; }
+    // The session may have ended server-side (logout/exit); refresh the list.
+    loadTermSessions();
+  };
+  ws.onerror = () => setTermStatus(false);
+}
+
+function closeTerm(id) {
+  const sess = _termSessions.find(s => s.id === id);
+  openConfirm(
+    'Close session',
+    'Close SSH session ' + (sess ? _termLabel(sess) : id) + '? This disconnects it.',
+    async () => {
+      try { await apiFetch('DELETE', '/terminal/sessions/' + id); }
+      catch (e) { toast('Close failed: ' + e.message); }
+      if (_termSid === id) {
+        if (_termWs) { try { _termWs.close(); } catch {} _termWs = null; }
+        _termSid = null;
+        if (_term) _term.reset();
+        document.getElementById('term-xterm').classList.add('hidden');
+        document.getElementById('term-placeholder').classList.remove('hidden');
+        document.getElementById('term-title').textContent = 'no session';
+        setTermStatus(false);
+      }
+      loadTermSessions();
+    },
+    true
+  );
+}
+
+window.addEventListener('resize', () => { if (_mainTab === 'terminal') refitTerm(); });
+
 // -- Init -----------------------------------------------------------------
 loadStatus();
-showTab(location.hash === '#workspaces' ? 'workspaces' : 'system');
+showTab(TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'system');

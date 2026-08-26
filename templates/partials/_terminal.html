@@ -1,0 +1,37 @@
+<!-- =================== TERMINAL (web SSH) =================== -->
+<section id="view-terminal" class="hidden">
+  <div class="grid grid-cols-1 lg:grid-cols-[16rem_1fr] gap-3">
+
+    <!-- Sessions sidebar -->
+    <div class="bg-zinc-900/60 border border-zinc-800 rounded-xl p-3 flex flex-col">
+      <div class="flex items-center justify-between mb-2">
+        <h3 class="text-sm font-semibold text-zinc-200">SSH sessions</h3>
+        <span id="term-status" class="text-xs text-zinc-600"></span>
+      </div>
+      <div id="term-sessions" class="space-y-1.5 flex-1 overflow-y-auto"></div>
+      <div id="term-sessions-empty" class="text-xs text-zinc-600 py-6 text-center">
+        No open sessions.<br>Click <span class="text-zinc-400">New session</span> to connect.
+      </div>
+      <button onclick="openTermModal()"
+        class="mt-2 w-full flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium px-3 py-2 rounded-lg transition-colors">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
+        New session
+      </button>
+    </div>
+
+    <!-- Terminal pane -->
+    <div class="bg-[#0c0c0e] border border-zinc-800 rounded-xl overflow-hidden flex flex-col" style="min-height:60vh">
+      <div class="flex items-center gap-2 px-4 py-2 border-b border-zinc-800 shrink-0">
+        <svg class="w-3.5 h-3.5 text-zinc-500 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6.75 7.5l3 2.25-3 2.25m4.5 0h3M3.75 21h16.5a1.5 1.5 0 001.5-1.5V5.25a1.5 1.5 0 00-1.5-1.5H3.75a1.5 1.5 0 00-1.5 1.5v14.25a1.5 1.5 0 001.5 1.5z"/></svg>
+        <span id="term-title" class="text-xs font-mono text-zinc-300 truncate">no session</span>
+        <span id="term-live" class="hidden inline-flex items-center gap-1 text-xs text-emerald-400"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse-dot"></span>connected</span>
+        <span id="term-disc" class="hidden text-xs text-zinc-500">disconnected</span>
+      </div>
+      <div id="term-placeholder" class="flex-1 flex items-center justify-center text-zinc-700 text-sm">
+        Attach to or start a session to open a terminal.
+      </div>
+      <div id="term-xterm" class="hidden flex-1 min-h-0 px-2 py-1"></div>
+    </div>
+
+  </div>
+</section>

@@ -16,3 +16,9 @@ input[type=checkbox] { accent-color: #6366f1; }
   .ws-table td { padding: 0.4rem 0.9rem; border: 0 !important; max-width: none !important; }
   .ws-table td.ws-actions > div { justify-content: flex-start !important; }
 }
+/* xterm.js fills its flex container; FitAddon measures the parent's height */
+#term-xterm { min-height: 0; }
+#term-xterm .xterm,
+#term-xterm .xterm .xterm-viewport,
+#term-xterm .xterm .xterm-screen { height: 100% !important; }
+#term-xterm .xterm-viewport::-webkit-scrollbar { width: 8px; }

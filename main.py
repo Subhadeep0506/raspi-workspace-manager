@@ -16,9 +16,14 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import sqlite3
+import stat as _stat
+import struct
 import subprocess
+import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -31,10 +36,32 @@ try:
 except ImportError:
     _PSUTIL = False
 
+# Pseudo-terminal support (Linux/POSIX only). Absent on Windows, where the
+# terminal feature degrades to a "Linux-only" message — mirroring how sysinfo.py
+# falls back gracefully on non-Linux dev machines.
+try:
+    import fcntl
+    import pty
+    import termios
+
+    _PTY = hasattr(pty, "fork")
+except ImportError:
+    _PTY = False
+
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, field_validator
@@ -42,6 +69,10 @@ from pydantic import BaseModel, field_validator
 import sysinfo
 
 WORKSPACES_DIR = Path(os.environ.get("WORKSPACES_DIR", Path.home() / "workspaces"))
+# Starting directory for the host-level file explorer. NOT a jail — the explorer
+# may navigate anywhere the app's OS user can read/write (see the file-explorer
+# API below and the security note in the README).
+FILE_ROOT = Path(os.environ.get("FILE_ROOT", Path.home())).expanduser()
 STATE_FILE = Path(
     os.environ.get("STATE_FILE", Path(__file__).parent / "state.json")
 )  # kept for one-time migration
@@ -60,6 +91,9 @@ ENABLE_SYSTEM_CONTROLS = os.environ.get("ENABLE_SYSTEM_CONTROLS", "1").lower() n
 
 _processes: dict[str, subprocess.Popen] = {}
 _db: sqlite3.Connection | None = None
+# Live SSH terminal sessions keyed by session id (see the "Terminal (web SSH)"
+# section below). Empty / unused on non-Linux hosts.
+_term_sessions: dict[str, "TermSession"] = {}
 
 
 def _open_db() -> sqlite3.Connection:
@@ -331,6 +365,9 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    for sess in list(_term_sessions.values()):
+        _terminate_session(sess)
+
     for proc in _processes.values():
         try:
             proc.terminate()
@@ -386,8 +423,11 @@ async def get_status():
         "ip": get_local_ip(),
         "manager_port": MANAGER_PORT,
         "workspaces_dir": str(WORKSPACES_DIR),
+        "file_root": str(FILE_ROOT),
         "code_server_found": code_server_found,
         "controls_enabled": ENABLE_SYSTEM_CONTROLS,
+        "terminal_available": _ssh_available(),
+        "default_user": os.environ.get("USER") or os.environ.get("USERNAME") or "",
         "platform": sysinfo.platform.system(),
         "is_linux": sysinfo.IS_LINUX,
         "psutil": sysinfo._PSUTIL,
@@ -701,6 +741,470 @@ async def open_workspace(name: str):
     return RedirectResponse(ws_url(ip, ws["port"], ws["path"]))
 
 
+# ---------------------------------------------------------------------------
+# File explorer  (host-level, UNAUTHENTICATED — runs as the app's OS user)
+#
+# Per the design decision, this is NOT confined to a base directory: it starts
+# at FILE_ROOT (the app user's home) but may navigate anywhere that user can
+# read/write. It is exposed on the LAN with no auth, exactly like the rest of
+# the app — see the security note in the README. Handlers are plain `def` so
+# FastAPI runs the blocking file I/O in a threadpool.
+# ---------------------------------------------------------------------------
+TEXT_READ_CAP = 1024 * 1024  # 1 MiB — larger files are flagged, not returned
+
+
+def _resolve_file_path(raw: str | None, default: Path | None = None) -> Path:
+    if raw is None or raw == "":
+        return default if default is not None else FILE_ROOT
+    try:
+        return Path(raw).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        raise HTTPException(400, f"Invalid path: {raw!r}")
+
+
+@app.get("/api/files/list")
+def files_list(path: str | None = Query(None)):
+    d = _resolve_file_path(path)
+    if not d.exists():
+        raise HTTPException(404, f"Not found: {d}")
+    if not d.is_dir():
+        raise HTTPException(400, f"Not a directory: {d}")
+    entries = []
+    try:
+        it = list(d.iterdir())
+    except PermissionError:
+        raise HTTPException(403, f"Permission denied: {d}")
+    except OSError as e:
+        raise HTTPException(400, str(e))
+    for e in it:
+        try:
+            st = e.stat()  # follows symlinks
+            is_dir = _stat.S_ISDIR(st.st_mode)
+        except OSError:
+            try:
+                st = e.lstat()  # broken symlink — report the link itself
+            except OSError:
+                continue
+            is_dir = False
+        entries.append(
+            {
+                "name": e.name,
+                "is_dir": is_dir,
+                "is_symlink": e.is_symlink(),
+                "size": st.st_size,
+                "mtime": st.st_mtime,
+                "mode": _stat.filemode(st.st_mode),
+            }
+        )
+    entries.sort(key=lambda x: (not x["is_dir"], x["name"].lower()))
+    parent = str(d.parent) if d.parent != d else None
+    return {"path": str(d), "parent": parent, "entries": entries}
+
+
+@app.get("/api/files/read")
+def files_read(path: str = Query(...)):
+    p = _resolve_file_path(path)
+    if not p.exists() or not p.is_file():
+        raise HTTPException(404, f"Not a file: {p}")
+    size = p.stat().st_size
+    if size > TEXT_READ_CAP:
+        return {"path": str(p), "content": None, "truncated": True, "binary": False, "size": size}
+    try:
+        raw = p.read_bytes()
+    except PermissionError:
+        raise HTTPException(403, f"Permission denied: {p}")
+    except OSError as e:
+        raise HTTPException(400, str(e))
+    if b"\x00" in raw:
+        return {"path": str(p), "content": None, "truncated": False, "binary": True, "size": size}
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return {"path": str(p), "content": None, "truncated": False, "binary": True, "size": size}
+    return {"path": str(p), "content": text, "truncated": False, "binary": False, "size": size}
+
+
+class FileWriteRequest(BaseModel):
+    path: str
+    content: str
+
+
+@app.put("/api/files/write")
+def files_write(req: FileWriteRequest):
+    p = _resolve_file_path(req.path)
+    if p.is_dir():
+        raise HTTPException(400, f"Path is a directory: {p}")
+    try:
+        p.write_text(req.content, encoding="utf-8")
+    except PermissionError:
+        raise HTTPException(403, f"Permission denied: {p}")
+    except OSError as e:
+        raise HTTPException(400, str(e))
+    return {"path": str(p), "size": p.stat().st_size}
+
+
+class PathRequest(BaseModel):
+    path: str
+
+
+@app.post("/api/files/mkdir", status_code=201)
+def files_mkdir(req: PathRequest):
+    p = _resolve_file_path(req.path)
+    try:
+        p.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        raise HTTPException(409, f"Already exists: {p}")
+    except PermissionError:
+        raise HTTPException(403, f"Permission denied: {p}")
+    except OSError as e:
+        raise HTTPException(400, str(e))
+    return {"path": str(p)}
+
+
+class RenameRequest(BaseModel):
+    src: str
+    dst: str
+
+
+@app.post("/api/files/rename")
+def files_rename(req: RenameRequest):
+    s = _resolve_file_path(req.src)
+    d = _resolve_file_path(req.dst)
+    if not s.exists() and not s.is_symlink():
+        raise HTTPException(404, f"Not found: {s}")
+    if d.exists():
+        raise HTTPException(409, f"Target already exists: {d}")
+    try:
+        s.rename(d)
+    except PermissionError:
+        raise HTTPException(403, f"Permission denied")
+    except OSError as e:
+        raise HTTPException(400, str(e))
+    return {"src": str(s), "dst": str(d)}
+
+
+@app.delete("/api/files")
+def files_delete(path: str = Query(...), recursive: bool = Query(False)):
+    p = _resolve_file_path(path)
+    if not p.exists() and not p.is_symlink():
+        raise HTTPException(404, f"Not found: {p}")
+    try:
+        if p.is_dir() and not p.is_symlink():
+            if recursive:
+                shutil.rmtree(p)
+            else:
+                p.rmdir()  # fails if not empty
+        else:
+            p.unlink()
+    except PermissionError:
+        raise HTTPException(403, f"Permission denied: {p}")
+    except OSError as e:
+        raise HTTPException(400, str(e))
+    return {"path": str(p)}
+
+
+@app.get("/api/files/download")
+def files_download(path: str = Query(...)):
+    p = _resolve_file_path(path)
+    if not p.exists() or not p.is_file():
+        raise HTTPException(404, f"Not a file: {p}")
+    return FileResponse(str(p), filename=p.name)
+
+
+@app.post("/api/files/upload", status_code=201)
+async def files_upload(path: str = Form(...), file: UploadFile = File(...)):
+    d = _resolve_file_path(path)
+    if not d.is_dir():
+        raise HTTPException(400, f"Target is not a directory: {d}")
+    # Strip any path components from the client-supplied filename.
+    name = Path(file.filename or "upload").name or "upload"
+    dest = d / name
+    try:
+        with open(dest, "wb") as out:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+    except PermissionError:
+        raise HTTPException(403, f"Permission denied: {dest}")
+    except OSError as e:
+        raise HTTPException(400, str(e))
+    finally:
+        await file.close()
+    return {"path": str(dest), "name": dest.name, "size": dest.stat().st_size}
+
+
+# ---------------------------------------------------------------------------
+# Terminal (web SSH)  — Linux-only, PTY-backed
+#
+# A "session" is the real `ssh` client spawned inside a pseudo-terminal that
+# lives server-side (tmux-like): it keeps running while no browser is attached
+# and can be reattached after a page reload. Authentication is delegated to SSH
+# itself — the password / key-passphrase / host-key-fingerprint prompts appear
+# interactively in xterm.js, and the app never sees or stores a password.
+# ---------------------------------------------------------------------------
+_TERM_BUF_CAP = 128 * 1024  # bytes of recent output retained for reattach replay
+_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,253}$")
+_USER_RE = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$")
+
+
+def _ssh_available() -> bool:
+    return _PTY and bool(shutil.which("ssh"))
+
+
+class TermSession:
+    __slots__ = (
+        "id", "pid", "fd", "host", "user", "port",
+        "cols", "rows", "created", "buf", "ws", "lock", "alive",
+    )
+
+    def __init__(self, sid, pid, fd, host, user, port, cols, rows):
+        self.id = sid
+        self.pid = pid
+        self.fd = fd
+        self.host = host
+        self.user = user
+        self.port = port
+        self.cols = cols
+        self.rows = rows
+        self.created = time.time()
+        self.buf = bytearray()
+        self.ws: WebSocket | None = None
+        self.lock = asyncio.Lock()
+        self.alive = True
+
+
+def _set_winsize(fd: int, rows: int, cols: int) -> None:
+    try:
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    except OSError:
+        pass
+
+
+async def _send_to_ws(sess: "TermSession", data: bytes) -> None:
+    # Serialize sends per-session so PTY output reaches the browser in order.
+    async with sess.lock:
+        ws = sess.ws
+        if ws is not None:
+            try:
+                await ws.send_bytes(data)
+            except Exception:
+                pass
+
+
+def _on_master_readable(sess: "TermSession") -> None:
+    """asyncio reader callback: drain the PTY master, buffer + forward output."""
+    try:
+        data = os.read(sess.fd, 65536)
+    except (OSError, BlockingIOError):
+        data = b""
+    if not data:  # EOF — the ssh process exited (logout / connection closed)
+        _terminate_session(sess, kill=False)
+        return
+    sess.buf += data
+    if len(sess.buf) > _TERM_BUF_CAP:
+        del sess.buf[: len(sess.buf) - _TERM_BUF_CAP]
+    if sess.ws is not None:
+        asyncio.create_task(_send_to_ws(sess, bytes(data)))
+
+
+def _terminate_session(sess: "TermSession", kill: bool = True) -> None:
+    """Tear a session down: unhook the reader, kill ssh, close the fd, notify."""
+    was_alive = sess.alive
+    sess.alive = False
+    if sess.fd is not None:
+        try:
+            asyncio.get_event_loop().remove_reader(sess.fd)
+        except Exception:
+            pass
+    if kill and was_alive:
+        try:
+            os.kill(sess.pid, signal.SIGTERM)
+        except Exception:
+            pass
+    try:
+        os.waitpid(sess.pid, os.WNOHANG)
+    except Exception:
+        pass
+    if sess.fd is not None:
+        try:
+            os.close(sess.fd)
+        except Exception:
+            pass
+        sess.fd = None
+    ws = sess.ws
+    sess.ws = None
+    if ws is not None:
+        asyncio.create_task(_close_ws(ws))
+    _term_sessions.pop(sess.id, None)
+
+
+async def _close_ws(ws: WebSocket) -> None:
+    try:
+        await ws.close()
+    except Exception:
+        pass
+
+
+def _term_info(sess: "TermSession") -> dict:
+    return {
+        "id": sess.id,
+        "host": sess.host,
+        "user": sess.user,
+        "port": sess.port,
+        "cols": sess.cols,
+        "rows": sess.rows,
+        "created": sess.created,
+        "alive": sess.alive,
+        "attached": sess.ws is not None,
+    }
+
+
+class TermCreateRequest(BaseModel):
+    host: Optional[str] = "127.0.0.1"
+    user: Optional[str] = None
+    port: Optional[int] = 22
+    cols: Optional[int] = 80
+    rows: Optional[int] = 24
+
+    @field_validator("host")
+    @classmethod
+    def _v_host(cls, v):
+        v = (v or "127.0.0.1").strip()
+        if not _HOST_RE.match(v):
+            raise ValueError("Invalid host")
+        return v
+
+    @field_validator("user")
+    @classmethod
+    def _v_user(cls, v):
+        if v is None or v == "":
+            return None
+        v = v.strip()
+        if not _USER_RE.match(v):
+            raise ValueError("Invalid username")
+        return v
+
+    @field_validator("port")
+    @classmethod
+    def _v_port(cls, v):
+        if v is None:
+            return 22
+        if not (1 <= int(v) <= 65535):
+            raise ValueError("Port out of range")
+        return int(v)
+
+
+@app.get("/api/terminal/sessions")
+async def term_list():
+    return {
+        "available": _ssh_available(),
+        "sessions": [_term_info(s) for s in _term_sessions.values()],
+    }
+
+
+@app.post("/api/terminal/sessions", status_code=201)
+async def term_create(req: TermCreateRequest):
+    if not _PTY:
+        raise HTTPException(501, "Terminal is only available on Linux hosts.")
+    if not shutil.which("ssh"):
+        raise HTTPException(501, "The 'ssh' client was not found on this host.")
+
+    host = req.host or "127.0.0.1"
+    user = req.user or ""
+    port = req.port or 22
+    cols = max(20, min(500, req.cols or 80))
+    rows = max(5, min(200, req.rows or 24))
+    target = f"{user}@{host}" if user else host
+    # -tt forces remote PTY allocation; ServerAliveInterval keeps idle sessions
+    # from silently dying. Host-key checking is intentionally left at the SSH
+    # default so the fingerprint prompt appears interactively in the terminal.
+    argv = ["ssh", "-tt", "-p", str(port), "-o", "ServerAliveInterval=30", target]
+
+    sid = uuid.uuid4().hex[:12]
+    pid, fd = pty.fork()
+    if pid == 0:
+        # Child: replace ourselves with ssh. pty.fork() has already made the
+        # slave our controlling terminal and dup'd it onto stdio.
+        #
+        # The manager usually runs as a systemd/background process with no TERM
+        # in its environment, so ssh would forward an empty TERM and the remote
+        # shell breaks ("TERM environment variable not set" → clear fails, zsh
+        # line-editor/autosuggestions garble input). xterm.js speaks
+        # xterm-256color, so advertise that to the remote (overriding whatever
+        # the server process inherited — the real client is always xterm.js).
+        os.environ["TERM"] = os.environ.get("TERM_OVERRIDE") or "xterm-256color"
+        try:
+            os.execvp("ssh", argv)
+        except Exception:
+            os._exit(127)
+    # Parent
+    try:
+        os.set_blocking(fd, False)
+    except OSError:
+        pass
+    _set_winsize(fd, rows, cols)
+    sess = TermSession(sid, pid, fd, host, user, port, cols, rows)
+    _term_sessions[sid] = sess
+    asyncio.get_event_loop().add_reader(fd, _on_master_readable, sess)
+    return _term_info(sess)
+
+
+@app.delete("/api/terminal/sessions/{sid}")
+async def term_delete(sid: str):
+    sess = _term_sessions.get(sid)
+    if not sess:
+        raise HTTPException(404, "No such session")
+    _terminate_session(sess, kill=True)
+    return {"id": sid, "closed": True}
+
+
+@app.websocket("/api/terminal/sessions/{sid}/attach")
+async def term_attach(websocket: WebSocket, sid: str):
+    sess = _term_sessions.get(sid)
+    if not sess or not sess.alive:
+        await websocket.close(code=4404)
+        return
+    await websocket.accept()
+    # A single client is "attached" at a time; a new attach supersedes the old.
+    prev = sess.ws
+    sess.ws = websocket
+    if prev is not None:
+        await _close_ws(prev)
+    # Replay recent output so the reattached client sees the current screen.
+    if sess.buf:
+        try:
+            await websocket.send_bytes(bytes(sess.buf))
+        except Exception:
+            pass
+    try:
+        while True:
+            msg = await websocket.receive_text()
+            try:
+                payload = json.loads(msg)
+            except (ValueError, TypeError):
+                continue
+            kind = payload.get("type")
+            if kind == "input" and sess.fd is not None:
+                try:
+                    os.write(sess.fd, payload.get("data", "").encode("utf-8"))
+                except OSError:
+                    break
+            elif kind == "resize" and sess.fd is not None:
+                rows = int(payload.get("rows", sess.rows))
+                cols = int(payload.get("cols", sess.cols))
+                sess.rows, sess.cols = rows, cols
+                _set_winsize(sess.fd, rows, cols)
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        if sess.ws is websocket:
+            sess.ws = None
+
+
 _static = Path(__file__).parent / "static"
 if _static.exists():
     app.mount("/static", StaticFiles(directory=str(_static)), name="static")
@@ -708,12 +1212,32 @@ if _static.exists():
 _templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 
+def _asset_version() -> str:
+    """Cache-buster for /static assets: newest mtime of app.js + styles.css.
+
+    StaticFiles sends no Cache-Control, so browsers may heuristically cache a
+    stale app.js after a redeploy. Appending ?v=<mtime> forces a fresh fetch
+    whenever either file changes.
+    """
+    latest = 0
+    for name in ("app.js", "styles.css"):
+        try:
+            latest = max(latest, int((_static / name).stat().st_mtime))
+        except OSError:
+            pass
+    return str(latest)
+
+
 @app.get("/")
 def serve_index(request: Request):
     return _templates.TemplateResponse(
         request=request,
         name="index.html",
-        context={"controls_enabled": ENABLE_SYSTEM_CONTROLS},
+        context={
+            "controls_enabled": ENABLE_SYSTEM_CONTROLS,
+            "terminal_available": _ssh_available(),
+            "asset_v": _asset_version(),
+        },
     )
 
 

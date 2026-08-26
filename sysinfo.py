@@ -558,6 +558,9 @@ def _read_processes(total_jiffies):
         rss = uid = None
         status = _read_text(entry / "status")
         if status:
+            # NB: in /proc/<pid>/status, "Uid:" appears *before* "VmRSS:", so we
+            # must not break on Uid — keep scanning until both are found. Kernel
+            # threads have no VmRSS line, so rss stays None for them (correct).
             for line in status.splitlines():
                 if line.startswith("VmRSS:"):
                     try:
@@ -569,6 +572,7 @@ def _read_processes(total_jiffies):
                         uid = int(line.split()[1])
                     except (ValueError, IndexError):
                         pass
+                if rss is not None and uid is not None:
                     break
         user = None
         if uid is not None:
@@ -737,6 +741,8 @@ def collect_metrics() -> dict:
     procs, pstates = _read_processes(total_jiffies)
     top_cpu = sorted(procs, key=lambda p: (p["cpu"] or 0), reverse=True)[:10]
     top_mem = sorted(procs, key=lambda p: (p["mem"] or 0), reverse=True)[:10]
+    # Full list (sorted by CPU desc) so the UI can show every process, scrollable.
+    all_procs = sorted(procs, key=lambda p: (p["cpu"] or 0), reverse=True)
 
     return {
         "timestamp": time.time(),
@@ -760,6 +766,7 @@ def collect_metrics() -> dict:
             "states": pstates,
             "top_cpu": top_cpu,
             "top_mem": top_mem,
+            "all": all_procs,
         },
     }
 
