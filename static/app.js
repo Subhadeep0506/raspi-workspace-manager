@@ -4,9 +4,28 @@ let _workspaces = [];
 let _deleteTarget = null;
 let _activeTab = 'empty';
 let _wsLoaded = false;
+let _wsType = 'code-server';       // create-modal: selected workspace type
+let _jupyterFound = false;         // set from /api/status
+let _jupyterEnvsLoaded = false;    // lazy-load the env dropdown once
+
+// -- Auth state -----------------------------------------------------------
+let _authRequired = !!(window.__BOOT__ && window.__BOOT__.auth_required);
+let _authed = !!(window.__BOOT__ && window.__BOOT__.authed);
+let _loginPromise = null, _loginResolve = null, _loginReject = null;
+
+// A single shared login prompt: concurrent 401s all await the same modal.
+function _promptLogin() {
+  if (!_loginPromise) {
+    _loginPromise = new Promise((resolve, reject) => { _loginResolve = resolve; _loginReject = reject; });
+    openLoginModal();
+  }
+  return _loginPromise;
+}
+// For streaming endpoints (EventSource/fetch) that can't retry via apiFetch.
+async function ensureAuthed() { if (_authRequired && !_authed) await _promptLogin(); }
 
 // -- API ------------------------------------------------------------------
-async function apiFetch(method, path, body) {
+async function apiFetch(method, path, body, _retried) {
   const opts = { method, headers: {} };
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
@@ -15,8 +34,61 @@ async function apiFetch(method, path, body) {
   const res = await fetch('/api' + path, opts);
   let data;
   try { data = await res.json(); } catch { data = {}; }
+  if (res.status === 401 && !_retried && _authRequired) {
+    await _promptLogin();                        // resolves after successful login
+    return apiFetch(method, path, body, true);    // retry once with the new session
+  }
   if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
   return data;
+}
+
+// SSE consumer that works for GET and POST (EventSource is GET-only) and shares
+// the 401 → login → retry flow. Returns an AbortController to stop the stream.
+function streamSSE(method, path, handlers) {
+  const ctrl = new AbortController();
+  (async () => {
+    let retried = false;
+    while (true) {
+      let res;
+      try { res = await fetch('/api' + path, { method, signal: ctrl.signal }); }
+      catch (e) { if (!ctrl.signal.aborted && handlers.onError) handlers.onError(e); return; }
+      if (res.status === 401 && !retried && _authRequired) {
+        retried = true;
+        try { await _promptLogin(); } catch { if (handlers.onError) handlers.onError(new Error('Login cancelled')); return; }
+        continue;  // re-fetch now that a session exists
+      }
+      if (!res.ok || !res.body) {
+        let d = {}; try { d = await res.json(); } catch {}
+        if (handlers.onError) handlers.onError(new Error(d.detail || `HTTP ${res.status}`));
+        return;
+      }
+      if (handlers.onOpen) handlers.onOpen();
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let idx;
+          while ((idx = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, idx); buf = buf.slice(idx + 1);
+            if (line.startsWith('data:')) {
+              let p = line.slice(5); if (p.startsWith(' ')) p = p.slice(1);
+              let parsed = p; try { parsed = JSON.parse(p); } catch {}
+              if (handlers.onLine) handlers.onLine(parsed);
+            }
+          }
+        }
+        if (handlers.onDone) handlers.onDone();
+      } catch (e) {
+        if (!ctrl.signal.aborted && handlers.onError) handlers.onError(e);
+      }
+      return;
+    }
+  })();
+  return ctrl;
 }
 
 function esc(s) {
@@ -34,8 +106,9 @@ function toast(msg) {
 }
 
 // -- Tabs -----------------------------------------------------------------
-const TABS = ['system', 'workspaces', 'files', 'terminal'];
+const TABS = ['system', 'workspaces', 'services', 'apt', 'files', 'terminal'];
 const TAB_ACTIONS = { workspaces: 'ws-actions', files: 'files-actions', terminal: 'term-actions' };
+const TAB_TITLES = { system: 'Dashboard', workspaces: 'Workspaces', services: 'Services', apt: 'Updates', files: 'Files', terminal: 'Terminal' };
 let _mainTab = 'system';
 let _filesLoaded = false;
 
@@ -46,15 +119,20 @@ function showTab(tab) {
   _mainTab = tab;
   _systemActive = (tab === 'system');
 
-  const on = 'bg-zinc-700 text-white', off = 'text-zinc-400 hover:text-zinc-200';
-  const btnBase = 'flex-1 sm:flex-none px-3 py-1.5 rounded-md text-sm font-medium transition-colors ';
+  const on = 'bg-indigo-600/20 text-white border border-indigo-500/40';
+  const off = 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 border border-transparent';
+  const btnBase = 'w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ';
   for (const t of TABS) {
     const view = document.getElementById('view-' + t);
     if (view) view.classList.toggle('hidden', t !== tab);
     const btn = document.getElementById('tabbtn-' + t);
     if (btn) btn.className = btnBase + (t === tab ? on : off);
   }
-  // Contextual nav action groups (shown only on their own tab).
+  // Terminal is a full-height view; the other tabs live in the scrollable pane.
+  const doc = document.getElementById('doc-views');
+  if (doc) doc.classList.toggle('hidden', tab === 'terminal');
+
+  // Contextual top-bar action groups (shown only on their own tab).
   for (const t in TAB_ACTIONS) {
     const el = document.getElementById(TAB_ACTIONS[t]);
     if (!el) continue;
@@ -62,15 +140,41 @@ function showTab(tab) {
     el.classList.toggle('flex', t === tab);
   }
 
+  const title = document.getElementById('page-title');
+  if (title) title.textContent = TAB_TITLES[tab] || '';
+
   if (location.hash.slice(1) !== tab) history.replaceState(null, '', '#' + tab);
+
+  closeSidebar(); // collapse the mobile drawer after picking a tab
 
   // Dashboard polling runs only on the system tab.
   if (tab === 'system') { if (!_info) loadInfo(); startPolling(); }
   else stopPolling();
 
   if (tab === 'workspaces' && !_wsLoaded) loadWorkspaces(true);
+  else if (tab === 'services' && !_servicesLoaded) loadServices();
+  else if (tab === 'apt' && !_aptLoaded) loadApt();
   else if (tab === 'files' && !_filesLoaded) { _filesLoaded = true; loadFiles(); }
   else if (tab === 'terminal') { loadTermSessions(); refitTerm(); }
+}
+
+// -- Sidebar drawer (mobile) ----------------------------------------------
+function openSidebar() {
+  const sb = document.getElementById('sidebar');
+  if (sb) sb.classList.remove('-translate-x-full');
+  const bd = document.getElementById('sidebar-backdrop');
+  if (bd) bd.classList.remove('hidden');
+}
+function closeSidebar() {
+  const sb = document.getElementById('sidebar');
+  if (sb) sb.classList.add('-translate-x-full'); // overridden by lg:translate-x-0 on desktop
+  const bd = document.getElementById('sidebar-backdrop');
+  if (bd) bd.classList.add('hidden');
+}
+function toggleSidebar() {
+  const sb = document.getElementById('sidebar');
+  if (sb && sb.classList.contains('-translate-x-full')) openSidebar();
+  else closeSidebar();
 }
 
 // -- Status ---------------------------------------------------------------
@@ -83,8 +187,19 @@ async function loadStatus() {
     badge.classList.remove('hidden');
     document.getElementById('ws-dir-label').textContent = s.workspaces_dir;
     if (!s.code_server_found) document.getElementById('cs-warn').classList.remove('hidden');
+    _jupyterFound = !!s.jupyter_found;
+    if (!_jupyterFound) {
+      document.getElementById('ju-warn').classList.remove('hidden');
+      const jbtn = document.getElementById('wtype-jupyter');
+      if (jbtn) { jbtn.disabled = true; jbtn.classList.add('opacity-40', 'cursor-not-allowed'); }
+      const jwarn = document.getElementById('wtype-jupyter-warn');
+      if (jwarn) jwarn.classList.remove('hidden');
+    }
     _controls = !!s.controls_enabled;
     _defaultUser = s.default_user || '';
+    _authRequired = !!s.auth_required;
+    _authed = !!s.authed;
+    updateAuthUI();
   } catch {}
 }
 
@@ -623,6 +738,9 @@ function rowHTML(ws) {
   const statusDot = ws.running
     ? `<span class="w-2 h-2 rounded-full bg-emerald-400 pulse-dot shrink-0" title="Running"></span>`
     : `<span class="w-2 h-2 rounded-full bg-zinc-600 shrink-0" title="Stopped"></span>`;
+  const typeIcon = ws.type === 'jupyter'
+    ? `<span title="Jupyter Lab" class="shrink-0 text-amber-400"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25"/></svg></span>`
+    : `<span title="code-server" class="shrink-0 text-indigo-400"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17.25 6.75L22.5 12l-5.25 5.25m-10.5 0L1.5 12l5.25-5.25m7.5-3l-4.5 16.5"/></svg></span>`;
   const resCell = (ws.running && ws.mem_mb != null)
     ? `<div class="flex flex-col gap-0.5 text-xs font-mono text-zinc-400">
          <span class="flex items-center gap-1" title="RAM (process tree)">
@@ -644,11 +762,17 @@ function rowHTML(ws) {
     ? `<button onclick="actionStop('${name}')" title="Stop" class="p-1.5 text-zinc-500 hover:text-red-400 hover:bg-zinc-800 rounded-lg transition-colors">
          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5.25 7.5A2.25 2.25 0 017.5 5.25h9a2.25 2.25 0 012.25 2.25v9a2.25 2.25 0 01-2.25 2.25h-9a2.25 2.25 0 01-2.25-2.25v-9z"/></svg>
        </button>` : '';
+  const idleMin = ws.idle_timeout_min || 0;
+  const idleActive = idleMin > 0;
+  const idleBtn = `<button onclick="openIdleModal('${name}', ${idleMin})" title="${idleActive ? 'Auto-stop when idle: ' + idleMin + ' min' : 'Auto-stop when idle'}" class="p-1.5 rounded-lg transition-colors ${idleActive ? 'text-indigo-400 hover:bg-zinc-800' : 'text-zinc-500 hover:text-indigo-400 hover:bg-zinc-800'}">
+         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+       </button>`;
   return `
     <tr class="row-enter border-b border-zinc-800/60 hover:bg-zinc-900/40 transition-colors last:border-0">
       <td class="px-4 py-3">
         <div class="flex items-center gap-2.5">
           ${statusDot}
+          ${typeIcon}
           <div class="min-w-0">
             <div class="font-medium text-zinc-100 truncate">${name}</div>
             ${ws.description ? `<div class="text-xs text-zinc-500 truncate">${esc(ws.description)}</div>` : ''}
@@ -661,6 +785,7 @@ function rowHTML(ws) {
         <div class="flex items-center justify-end gap-1">
           ${primaryBtn}
           ${stopBtn}
+          ${idleBtn}
           <button onclick="openLogDrawer('${name}')" title="Logs" class="p-1.5 text-zinc-500 hover:text-indigo-400 hover:bg-zinc-800 rounded-lg transition-colors">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6.75 7.5l3 2.25-3 2.25m4.5 0h3M3.75 21h16.5a1.5 1.5 0 001.5-1.5V5.25a1.5 1.5 0 00-1.5-1.5H3.75a1.5 1.5 0 00-1.5 1.5v14.25a1.5 1.5 0 001.5 1.5z"/></svg>
           </button>
@@ -694,17 +819,64 @@ function setTab(tab) {
     t === tab ? srcEl.classList.remove('hidden') : srcEl.classList.add('hidden');
   });
 }
+
+const _WTYPE_ON = ['border-indigo-500/50', 'bg-indigo-600/20', 'text-white'];
+const _WTYPE_OFF = ['border-zinc-700', 'text-zinc-400'];
+function setWsType(type) {
+  if (type === 'jupyter' && !_jupyterFound) return;  // option disabled
+  _wsType = type;
+  ['code-server', 'jupyter'].forEach(t => {
+    const btn = document.getElementById('wtype-' + t);
+    if (!btn) return;
+    const on = t === type;
+    _WTYPE_ON.forEach(c => btn.classList.toggle(c, on));
+    _WTYPE_OFF.forEach(c => btn.classList.toggle(c, !on));
+  });
+  const isJup = type === 'jupyter';
+  document.getElementById('env-field').classList.toggle('hidden', !isJup);
+  document.getElementById('c-autostart-label').textContent =
+    isJup ? 'Start Jupyter Lab immediately after creation'
+          : 'Start code-server immediately after creation';
+  if (isJup && !_jupyterEnvsLoaded) loadJupyterEnvs();
+}
+
+async function loadJupyterEnvs() {
+  const sel = document.getElementById('c-env');
+  try {
+    const data = await apiFetch('GET', '/jupyter/envs');
+    const opts = (data.envs || []).map(e => {
+      const warn = e.has_ipykernel ? '' : ' — needs ipykernel';
+      return `<option value="${esc(e.path)}">${esc(e.label)} (${esc(e.python)})${warn}</option>`;
+    });
+    opts.push('<option value="__custom__">Custom path…</option>');
+    sel.innerHTML = (data.envs && data.envs.length ? '' : '<option value="">No environments found</option>') + opts.join('');
+    _jupyterEnvsLoaded = true;
+    onEnvSelectChange();
+  } catch (e) {
+    sel.innerHTML = '<option value="__custom__">Custom path…</option>';
+    onEnvSelectChange();
+  }
+}
+
+function onEnvSelectChange() {
+  const custom = document.getElementById('c-env').value === '__custom__';
+  document.getElementById('c-env-path').classList.toggle('hidden', !custom);
+}
+
 function openCreateModal() {
   document.getElementById('create-modal').classList.remove('hidden');
   document.getElementById('create-error').classList.add('hidden');
+  setWsType('code-server');
   setTimeout(() => document.getElementById('c-name').focus(), 50);
 }
 function closeCreateModal() {
   document.getElementById('create-modal').classList.add('hidden');
-  ['c-name', 'c-desc', 'c-git', 'c-path'].forEach(id => document.getElementById(id).value = '');
+  ['c-name', 'c-desc', 'c-git', 'c-path', 'c-env-path'].forEach(id => document.getElementById(id).value = '');
   document.getElementById('c-autostart').checked = true;
   document.getElementById('create-error').classList.add('hidden');
   setTab('empty');
+  setWsType('code-server');
+  _sugHide();
 }
 async function submitCreate() {
   const name = document.getElementById('c-name').value.trim();
@@ -713,6 +885,7 @@ async function submitCreate() {
     name,
     description: document.getElementById('c-desc').value.trim(),
     autostart: document.getElementById('c-autostart').checked,
+    type: _wsType,
   };
   if (_activeTab === 'git') {
     body.git_url = document.getElementById('c-git').value.trim();
@@ -720,6 +893,13 @@ async function submitCreate() {
   } else if (_activeTab === 'path') {
     body.path = document.getElementById('c-path').value.trim();
     if (!body.path) { showCreateError('Path is required.'); return; }
+  }
+  if (_wsType === 'jupyter') {
+    const sel = document.getElementById('c-env').value;
+    body.env_path = sel === '__custom__'
+      ? document.getElementById('c-env-path').value.trim()
+      : sel;
+    if (!body.env_path) { showCreateError('A Python environment is required for a Jupyter workspace.'); return; }
   }
   const btn = document.getElementById('create-btn');
   const label = document.getElementById('create-btn-label');
@@ -746,6 +926,99 @@ function showCreateError(msg) {
   el.classList.remove('hidden');
 }
 
+/* ---- Path autosuggest (New Workspace: Existing path + Jupyter env) --------
+   A single shared, fixed-positioned dropdown driven by whichever input is
+   focused. Suggestions come from GET /files/suggest (directories only). */
+let _sugBox = null;      // shared dropdown element (created lazily)
+let _sugInput = null;    // the input currently driving the dropdown
+let _sugItems = [];      // [{name, path}]
+let _sugActive = -1;     // keyboard-highlighted index
+let _sugTimer = null;
+
+function _sugEnsureBox() {
+  if (_sugBox) return _sugBox;
+  _sugBox = document.createElement('div');
+  _sugBox.id = 'path-suggest';
+  _sugBox.className = 'hidden fixed z-[70] max-h-56 overflow-y-auto bg-zinc-800 border border-zinc-700 rounded-lg shadow-xl text-sm py-1';
+  // Keep the input focused when clicking an item (prevents premature blur/hide).
+  _sugBox.addEventListener('mousedown', e => e.preventDefault());
+  document.body.appendChild(_sugBox);
+  return _sugBox;
+}
+function _sugHide() {
+  if (_sugBox) _sugBox.classList.add('hidden');
+  _sugItems = []; _sugActive = -1; _sugInput = null;
+}
+function _sugPosition() {
+  if (!_sugBox || !_sugInput) return;
+  const r = _sugInput.getBoundingClientRect();
+  _sugBox.style.left = r.left + 'px';
+  _sugBox.style.width = r.width + 'px';
+  // Flip above the input when there isn't room below it.
+  const h = _sugBox.offsetHeight || 224;  // ~max-h-56
+  if (r.bottom + 2 + h > window.innerHeight && r.top - 2 - h > 0) {
+    _sugBox.style.top = (r.top - 2 - h) + 'px';
+  } else {
+    _sugBox.style.top = (r.bottom + 2) + 'px';
+  }
+}
+function _sugRender() {
+  const box = _sugEnsureBox();
+  if (!_sugItems.length) { _sugHide(); return; }
+  box.innerHTML = _sugItems.map((it, i) =>
+    `<button type="button" data-i="${i}" class="sug-item block w-full text-left px-3 py-1.5 truncate ${i === _sugActive ? 'bg-indigo-600/30 text-white' : 'text-zinc-300'} hover:bg-indigo-600/20">${esc(it.name)}/</button>`
+  ).join('');
+  Array.from(box.querySelectorAll('.sug-item')).forEach(btn =>
+    btn.addEventListener('click', () => _sugChoose(parseInt(btn.dataset.i, 10))));
+  _sugPosition();
+  box.classList.remove('hidden');
+}
+function _sugChoose(i) {
+  const it = _sugItems[i];
+  if (!it || !_sugInput) return;
+  const input = _sugInput;
+  input.value = it.path + '/';   // drill in: trailing slash lists children
+  input.focus();
+  _sugFetch(input);
+}
+async function _sugFetch(input) {
+  try {
+    const data = await apiFetch('GET', '/files/suggest?q=' + encodeURIComponent(input.value));
+    if (document.activeElement !== input) return;   // focus moved on
+    _sugInput = input;
+    _sugItems = data.suggestions || [];
+    _sugActive = -1;
+    _sugRender();
+  } catch { _sugHide(); }
+}
+function attachPathSuggest(input) {
+  if (!input || input._sugWired) return;
+  input._sugWired = true;
+  input.setAttribute('autocomplete', 'off');
+  input.addEventListener('input', () => {
+    clearTimeout(_sugTimer);
+    _sugInput = input;
+    _sugTimer = setTimeout(() => _sugFetch(input), 160);
+  });
+  input.addEventListener('focus', () => {
+    if (input.value.trim()) { _sugInput = input; _sugFetch(input); }
+  });
+  input.addEventListener('keydown', e => {
+    if (!_sugBox || _sugInput !== input || _sugBox.classList.contains('hidden')) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); _sugActive = Math.min(_sugActive + 1, _sugItems.length - 1); _sugRender(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); _sugActive = Math.max(_sugActive - 1, 0); _sugRender(); }
+    else if (e.key === 'Enter' && _sugActive >= 0) { e.preventDefault(); _sugChoose(_sugActive); }
+    else if (e.key === 'Escape') { _sugHide(); }
+  });
+  input.addEventListener('blur', () => setTimeout(_sugHide, 120));
+}
+document.addEventListener('DOMContentLoaded', () => {
+  ['c-path', 'c-env-path'].forEach(id => attachPathSuggest(document.getElementById(id)));
+  // Keep the dropdown glued to its input while the modal body scrolls / resizes.
+  window.addEventListener('resize', () => { if (_sugInput) _sugPosition(); });
+  window.addEventListener('scroll', () => { if (_sugInput) _sugPosition(); }, true);
+});
+
 function openDeleteModal(name) {
   _deleteTarget = name;
   document.getElementById('del-name').textContent = name;
@@ -767,7 +1040,7 @@ async function confirmDelete() {
 }
 
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { closeCreateModal(); closeDeleteModal(); closeConfirm(); closeLogDrawer(); closeFileModal(); closeTermModal(); }
+  if (e.key === 'Escape') { closeCreateModal(); closeDeleteModal(); closeConfirm(); closeLogDrawer(); closeFileModal(); closeTermModal(); closeSidebar(); closeLoginModal(); closeIdleModal(); }
   if (e.key === 'Enter' && !document.getElementById('create-modal').classList.contains('hidden')) submitCreate();
   const tm = document.getElementById('term-modal');
   if (e.key === 'Enter' && tm && !tm.classList.contains('hidden')) submitTermSession();
@@ -883,6 +1156,7 @@ let _fileViewPath = null;   // path currently open in the viewer/editor
 const _ICO_FOLDER = '<svg class="w-4 h-4 text-indigo-400 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z"/></svg>';
 const _ICO_FILE = '<svg class="w-4 h-4 text-zinc-500 shrink-0" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z"/></svg>';
 const _ICO_LINK = '<svg class="w-3 h-3 text-zinc-600 shrink-0" title="symlink" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.19 8.688a4.5 4.5 0 011.242 7.244l-4.5 4.5a4.5 4.5 0 01-6.364-6.364l1.757-1.757m13.35-.622l1.757-1.757a4.5 4.5 0 00-6.364-6.364l-4.5 4.5a4.5 4.5 0 001.242 7.244"/></svg>';
+const _ICO_UP = '<svg class="w-4 h-4 text-zinc-500 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3"/></svg>';
 const _FILE_ACT_CLS = 'flex items-center justify-center text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 p-1.5 rounded-lg transition-colors';
 
 // Join a directory + child name using the directory's own separator style so
@@ -920,8 +1194,23 @@ function renderFiles(data) {
   const tbody = document.getElementById('files-tbody');
   const empty = document.getElementById('files-empty');
   const entries = data.entries || [];
-  empty.classList.toggle('hidden', entries.length > 0);
-  tbody.innerHTML = entries.map(e => fileRowHTML(e, data.path)).join('');
+  // The ".." row (present unless we're at the filesystem root) doesn't count
+  // toward the empty state — an empty dir with a parent still shows "..".
+  empty.classList.toggle('hidden', entries.length > 0 || !!data.parent);
+  const up = data.parent ? _parentRowHTML() : '';
+  tbody.innerHTML = up + entries.map(e => fileRowHTML(e, data.path)).join('');
+}
+
+// The ".." entry: navigates up one level, no per-row actions.
+function _parentRowHTML() {
+  const name = `<button onclick="fileGoUp()" class="flex items-center gap-2 min-w-0 text-left text-zinc-100 hover:text-indigo-300 transition-colors">${_ICO_UP}<span class="truncate">..</span></button>`;
+  return `<tr class="border-b border-zinc-800/60 hover:bg-zinc-800/30">
+    <td class="px-4 py-2.5 max-w-0"><div class="truncate">${name}</div></td>
+    <td class="px-4 py-2.5 text-zinc-600">—</td>
+    <td class="px-4 py-2.5"></td>
+    <td class="px-4 py-2.5"></td>
+    <td class="px-4 py-2.5 ws-actions"></td>
+  </tr>`;
 }
 
 function fileRowHTML(e, dir) {
@@ -1146,6 +1435,50 @@ async function submitTermSession() {
   }
 }
 
+// Clipboard helpers for the terminal. In a terminal Ctrl+C means SIGINT (not
+// copy), so copy/paste use Ctrl+Shift+C/V, Ctrl+Insert/Shift+Insert, or the
+// right-click menu. The manager UI is served over plain HTTP on the LAN, where
+// the async Clipboard API is blocked (non-secure context) — so copy falls back
+// to execCommand, and Ctrl+Shift+V falls back to an in-terminal copy buffer
+// (plain Ctrl+V still pastes the system clipboard via the browser's native
+// paste event, which works even over HTTP).
+let _termClip = '';
+
+function _execCopy(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
+  document.body.appendChild(ta);
+  ta.focus(); ta.select();
+  try { document.execCommand('copy'); } catch {}
+  document.body.removeChild(ta);
+  if (_term) _term.focus();
+}
+function _clipWrite(text) {
+  if (!text) return;
+  _termClip = text;
+  if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).catch(() => _execCopy(text));
+  } else {
+    _execCopy(text);
+  }
+}
+function _termCopySelection() {
+  if (!_term || !_term.hasSelection()) return false;
+  _clipWrite(_term.getSelection());
+  return true;
+}
+async function _termPaste() {
+  let text = '';
+  if (window.isSecureContext && navigator.clipboard && navigator.clipboard.readText) {
+    try { text = await navigator.clipboard.readText(); } catch {}
+  }
+  if (!text) text = _termClip;   // fallback to the in-terminal copy buffer
+  if (text && _term) { _term.paste(text); return true; }
+  toast('Nothing to paste — press Ctrl+V for the system clipboard');
+  return false;
+}
+
 function ensureTerm() {
   if (_term) return _term;
   if (!window.Terminal) return null;
@@ -1160,11 +1493,32 @@ function ensureTerm() {
     _termFit = new window.FitAddon.FitAddon();
     _term.loadAddon(_termFit);
   }
-  _term.open(document.getElementById('term-xterm'));
+  const el = document.getElementById('term-xterm');
+  _term.open(el);
   _term.onData(d => {
     if (_termWs && _termWs.readyState === 1) {
       _termWs.send(JSON.stringify({ type: 'input', data: d }));
     }
+  });
+  // Copy/paste key bindings. Plain Ctrl+V is left to the browser's native paste
+  // event (works over HTTP); everything else is handled here.
+  _term.attachCustomKeyEventHandler(e => {
+    if (e.type !== 'keydown') return true;
+    const k = (e.key || '').toLowerCase();
+    const isCopy = (e.ctrlKey && e.shiftKey && k === 'c') || (e.ctrlKey && k === 'insert');
+    const isPaste = (e.ctrlKey && e.shiftKey && k === 'v') || (e.shiftKey && k === 'insert');
+    if (isCopy) { _termCopySelection(); return false; }
+    if (isPaste) { _termPaste(); return false; }
+    // macOS natural shortcuts (Cmd+C/V — Cmd doesn't send SIGINT there).
+    if (e.metaKey && !e.ctrlKey && k === 'c') { _termCopySelection(); return false; }
+    if (e.metaKey && !e.ctrlKey && k === 'v') { _termPaste(); return false; }
+    return true;
+  });
+  // Right-click: copy the selection if there is one, otherwise paste.
+  el.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    if (_term && _term.hasSelection()) { _termCopySelection(); _term.clearSelection(); }
+    else { _termPaste(); }
   });
   return _term;
 }
@@ -1252,6 +1606,485 @@ function closeTerm(id) {
 
 window.addEventListener('resize', () => { if (_mainTab === 'terminal') refitTerm(); });
 
+/* ======================================================================
+ *  AUTH  (login modal, lock indicator, logout)
+ * ==================================================================== */
+function updateAuthUI() {
+  const btn = document.getElementById('auth-btn');
+  const icon = document.getElementById('auth-icon');
+  const label = document.getElementById('auth-label');
+  if (!btn) return;
+  if (!_authRequired) { btn.classList.add('hidden'); return; }
+  btn.classList.remove('hidden');
+  btn.classList.add('flex');
+  if (_authed) {
+    label.textContent = 'Unlocked';
+    btn.classList.remove('text-zinc-400', 'hover:text-zinc-100', 'hover:bg-zinc-800');
+    btn.classList.add('text-emerald-400', 'hover:bg-zinc-800');
+    icon.innerHTML = '<path stroke-linecap="round" stroke-linejoin="round" d="M13.5 10.5V6.75a4.5 4.5 0 119 0v3M3.75 21.75h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H3.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"/>';
+    btn.title = 'Session active — click to lock';
+  } else {
+    label.textContent = 'Locked';
+    btn.classList.remove('text-emerald-400');
+    btn.classList.add('text-zinc-400', 'hover:text-zinc-100', 'hover:bg-zinc-800');
+    icon.innerHTML = '<path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 00-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"/>';
+    btn.title = 'Locked — click to unlock';
+  }
+}
+function onAuthClick() { if (_authed) doLogout(); else _promptLogin().catch(() => {}); }
+function openLoginModal() {
+  document.getElementById('login-error').classList.add('hidden');
+  document.getElementById('login-password').value = '';
+  document.getElementById('login-modal').classList.remove('hidden');
+  setTimeout(() => document.getElementById('login-password').focus(), 30);
+}
+function closeLoginModal() {
+  document.getElementById('login-modal').classList.add('hidden');
+  // A cancel rejects any awaiting gated calls so they surface an error, not hang.
+  if (_loginReject) { const rej = _loginReject; _loginPromise = _loginResolve = _loginReject = null; rej(new Error('Login cancelled')); }
+}
+async function submitLogin(btn) {
+  const pw = document.getElementById('login-password').value;
+  const err = document.getElementById('login-error');
+  btn.disabled = true;
+  try {
+    await fetch('/api/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: pw }),
+    }).then(async r => { if (!r.ok) { let d = {}; try { d = await r.json(); } catch {} throw new Error(d.detail || 'Login failed'); } });
+    _authed = true;
+    updateAuthUI();
+    document.getElementById('login-modal').classList.add('hidden');
+    const resolve = _loginResolve;
+    _loginPromise = _loginResolve = _loginReject = null;
+    if (resolve) resolve();
+  } catch (e) {
+    err.textContent = e.message || 'Login failed';
+    err.classList.remove('hidden');
+  }
+  btn.disabled = false;
+}
+async function doLogout() {
+  try { await fetch('/api/auth/logout', { method: 'POST' }); } catch {}
+  _authed = false;
+  updateAuthUI();
+  toast('Locked');
+}
+
+/* ======================================================================
+ *  METRICS HISTORY + EVENT TIMELINE
+ * ==================================================================== */
+let _histRange = '6h';
+const _HIST_PCT = new Set(['cpu_pct', 'mem_pct', 'disk_root_pct']);
+function buildHistoryRanges() {
+  const wrap = document.getElementById('history-ranges');
+  if (!wrap) return;
+  wrap.innerHTML = ['1h', '6h', '24h', '7d', '30d'].map(r =>
+    `<button data-range="${r}" onclick="loadHistory('${r}')" class="px-2 py-1 border-r border-zinc-700 last:border-0 transition-colors ${r === _histRange ? 'bg-indigo-600/30 text-white' : 'text-zinc-400 hover:bg-zinc-800'}">${r}</button>`
+  ).join('');
+}
+function fmtMetric(metric, v) {
+  if (v == null) return '—';
+  if (_HIST_PCT.has(metric)) return v.toFixed(0) + '%';
+  if (metric === 'temp_c') return v.toFixed(1) + '°C';
+  if (metric === 'load1') return v.toFixed(2);
+  if (/_bps$/.test(metric)) return fmtRate(v);
+  return String(v);
+}
+async function loadHistory(range) {
+  if (range) _histRange = range;
+  buildHistoryRanges();
+  const metric = document.getElementById('history-metric').value;
+  try {
+    const data = await apiFetch('GET', `/system/history?metric=${encodeURIComponent(metric)}&range=${_histRange}`);
+    renderHistory(data);
+  } catch (e) { /* transient */ }
+}
+function renderHistory(data) {
+  const el = document.getElementById('history-chart');
+  const info = document.getElementById('history-info');
+  const minEl = document.getElementById('history-min');
+  const maxEl = document.getElementById('history-max');
+  const pts = data.points || [];
+  const vals = pts.map(p => p[1]).filter(v => v != null && !isNaN(v));
+  if (vals.length < 2) {
+    el.className = 'h-40 w-full text-zinc-600 text-xs flex items-center justify-center';
+    el.textContent = 'Not enough data for this range yet.';
+    minEl.textContent = maxEl.textContent = '';
+    info.textContent = `${pts.length} pts · ${data.tier}`;
+    return;
+  }
+  el.className = 'h-40 w-full';
+  const isPct = _HIST_PCT.has(data.metric);
+  el.innerHTML = sparkline(pts.map(p => p[1]), { color: '#818cf8', min: isPct ? 0 : undefined, max: isPct ? 100 : undefined });
+  const mn = Math.min(...vals), mx = Math.max(...vals);
+  minEl.textContent = 'min ' + fmtMetric(data.metric, mn);
+  maxEl.textContent = 'max ' + fmtMetric(data.metric, mx);
+  const first = pts[0][0], last = pts[pts.length - 1][0];
+  info.textContent = `${pts.length} pts · ${data.tier} · ${fmtClock(first)} → ${fmtClock(last)}`;
+}
+function fmtClock(ts) { try { return new Date(ts * 1000).toLocaleString(); } catch { return '—'; } }
+async function loadEvents() {
+  try {
+    const { events } = await apiFetch('GET', '/system/events?limit=60');
+    renderEvents(events);
+  } catch {}
+}
+function renderEvents(events) {
+  const el = document.getElementById('events-timeline');
+  if (!el) return;
+  if (!events || !events.length) {
+    el.className = 'space-y-1 max-h-32 overflow-y-auto text-xs text-zinc-600';
+    el.textContent = 'No events recorded.';
+    return;
+  }
+  el.className = 'space-y-1 max-h-32 overflow-y-auto text-xs';
+  el.innerHTML = events.map(ev => {
+    const sev = (ev.severity === 'critical' || ev.severity === 'error') ? 'text-red-400'
+      : ev.severity === 'warning' ? 'text-amber-300' : 'text-zinc-400';
+    return `<div class="flex items-start gap-2">
+      <span class="text-zinc-600 font-mono shrink-0">${fmtClock(ev.ts)}</span>
+      <span class="${sev}">${esc(ev.message)}</span></div>`;
+  }).join('');
+}
+
+/* ======================================================================
+ *  THRESHOLD ALERTS  (rules, ntfy config, browser notifications)
+ * ==================================================================== */
+let _alertRules = [];
+let _alertES = null;
+const _METRIC_LABELS = {
+  cpu_pct: 'CPU %', mem_pct: 'Memory %', temp_c: 'Temp °C', disk_root_pct: 'Disk / %',
+  under_voltage: 'Under-voltage', throttled: 'Throttled', workspace_down: 'Workspaces down',
+};
+const _BOOL_METRICS = new Set(['under_voltage', 'throttled']);
+async function loadAlerts() {
+  try {
+    const cfg = await apiFetch('GET', '/alerts/config');
+    document.getElementById('ntfy-server').value = cfg.ntfy_server || '';
+    document.getElementById('ntfy-topic').value = cfg.ntfy_topic || '';
+    document.getElementById('alerts-enabled').checked = !!cfg.alerts_enabled;
+  } catch {}
+  try {
+    const { rules } = await apiFetch('GET', '/alerts/rules');
+    _alertRules = rules || [];
+    renderAlertRules();
+  } catch {}
+}
+function renderAlertRules() {
+  const el = document.getElementById('alert-rules');
+  if (!el) return;
+  if (!_alertRules.length) {
+    el.className = 'text-sm text-zinc-600 mb-3';
+    el.textContent = 'No alert rules yet — add one below.';
+    return;
+  }
+  el.className = 'space-y-1.5 mb-3';
+  el.innerHTML = _alertRules.map(r => {
+    const cond = (_BOOL_METRICS.has(r.metric) || r.metric === 'workspace_down')
+      ? (_METRIC_LABELS[r.metric] || r.metric)
+      : `${_METRIC_LABELS[r.metric] || r.metric} ${r.op} ${r.threshold}`;
+    const chan = (r.channels || '').split(',').filter(Boolean).join(' · ');
+    return `<div class="flex items-center gap-2 bg-zinc-800/50 border border-zinc-700/60 rounded-lg px-3 py-1.5 flex-wrap">
+      <input type="checkbox" ${r.enabled ? 'checked' : ''} onchange="toggleAlertRule(${r.id}, this.checked)" title="Enabled" class="w-3.5 h-3.5 rounded shrink-0">
+      <span class="text-sm text-zinc-200 font-mono">${esc(cond)}</span>
+      <span class="text-[10px] text-zinc-500">for ${r.duration_s}s · cooldown ${r.cooldown_s}s · ${esc(chan)}</span>
+      <div class="flex-1"></div>
+      ${r.last_fired ? `<span class="text-[10px] text-zinc-600" title="last fired">⚑ ${fmtClock(r.last_fired)}</span>` : ''}
+      <button onclick="deleteAlertRule(${r.id})" title="Delete rule" class="text-zinc-500 hover:text-red-400 p-1 rounded transition-colors">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"/></svg>
+      </button>
+    </div>`;
+  }).join('');
+}
+async function addAlertRule(btn) {
+  const metric = document.getElementById('rule-metric').value;
+  let op = document.getElementById('rule-op').value;
+  let threshold = parseFloat(document.getElementById('rule-threshold').value) || 0;
+  if (_BOOL_METRICS.has(metric) || metric === 'workspace_down') { op = '>'; threshold = 0; }
+  const duration_s = parseInt(document.getElementById('rule-duration').value, 10) || 0;
+  const cooldown_s = parseInt(document.getElementById('rule-cooldown').value, 10) || 0;
+  btn.disabled = true;
+  try {
+    await apiFetch('POST', '/alerts/rules', { metric, op, threshold, duration_s, cooldown_s, channels: 'ntfy,browser', enabled: true });
+    await loadAlerts();
+    toast('Alert rule added');
+  } catch (e) { toast('Add failed: ' + e.message); }
+  btn.disabled = false;
+}
+async function toggleAlertRule(id, enabled) {
+  const r = _alertRules.find(x => x.id === id);
+  if (!r) return;
+  try {
+    await apiFetch('PUT', '/alerts/rules/' + id, {
+      metric: r.metric, op: r.op, threshold: r.threshold,
+      duration_s: r.duration_s, cooldown_s: r.cooldown_s, channels: r.channels, enabled,
+    });
+    r.enabled = enabled ? 1 : 0;
+  } catch (e) { toast('Update failed: ' + e.message); loadAlerts(); }
+}
+async function deleteAlertRule(id) {
+  try { await apiFetch('DELETE', '/alerts/rules/' + id); await loadAlerts(); }
+  catch (e) { toast('Delete failed: ' + e.message); }
+}
+async function saveNtfyConfig(btn) {
+  btn.disabled = true;
+  try {
+    await apiFetch('PUT', '/alerts/config', {
+      ntfy_server: document.getElementById('ntfy-server').value,
+      ntfy_topic: document.getElementById('ntfy-topic').value,
+    });
+    toast('ntfy settings saved');
+  } catch (e) { toast('Save failed: ' + e.message); }
+  btn.disabled = false;
+}
+async function saveAlertsEnabled() {
+  const cb = document.getElementById('alerts-enabled');
+  const enabled = cb.checked;
+  try { await apiFetch('PUT', '/alerts/config', { alerts_enabled: enabled }); }
+  catch (e) { toast('Save failed: ' + e.message); cb.checked = !enabled; }
+}
+function updateNotifyButton() {
+  const btn = document.getElementById('notify-btn');
+  const label = document.getElementById('notify-label');
+  if (!btn) return;
+  if (!('Notification' in window)) { btn.classList.add('hidden'); return; }
+  btn.classList.remove('text-emerald-400');
+  if (Notification.permission === 'granted') { label.textContent = 'Browser alerts on'; btn.classList.add('text-emerald-400'); }
+  else if (Notification.permission === 'denied') { label.textContent = 'Browser alerts blocked'; }
+  else label.textContent = 'Enable browser alerts';
+}
+function requestNotifyPermission() {
+  if (!('Notification' in window)) { toast('This browser does not support notifications'); return; }
+  Notification.requestPermission().then(() => updateNotifyButton());
+}
+function connectAlertStream() {
+  try {
+    _alertES = new EventSource('/api/alerts/stream');   // open endpoint; cookies flow anyway
+    _alertES.onmessage = e => { let p; try { p = JSON.parse(e.data); } catch { return; } onAlert(p); };
+    _alertES.onerror = () => { /* EventSource reconnects automatically */ };
+  } catch {}
+}
+function onAlert(p) {
+  toast('🔔 ' + (p.title || 'Alert') + (p.message ? ' — ' + p.message : ''));
+  if (('Notification' in window) && Notification.permission === 'granted') {
+    try { new Notification(p.title || 'Pi alert', { body: p.message || '', tag: p.metric || undefined }); } catch {}
+  }
+  if (_mainTab === 'system') loadEvents();
+}
+
+/* ======================================================================
+ *  SYSTEMD SERVICES
+ * ==================================================================== */
+let _servicesLoaded = false;
+let _services = [];
+let _svcJournalCtrl = null;
+async function loadServices() {
+  const icon = document.getElementById('svc-refresh-icon');
+  if (icon) icon.classList.add('spinner');
+  document.getElementById('svc-loading').classList.remove('hidden');
+  document.getElementById('svc-empty').classList.add('hidden');
+  try {
+    const data = await apiFetch('GET', '/services');
+    _services = data.services || [];
+    _servicesLoaded = true;
+    renderServices();
+  } catch (e) {
+    _services = [];
+    renderServices();
+    toast('Services: ' + e.message);
+  }
+  document.getElementById('svc-loading').classList.add('hidden');
+  if (icon) icon.classList.remove('spinner');
+}
+function _svcStateBadge(active, sub) {
+  const cls = active === 'active' ? 'bg-emerald-500/15 text-emerald-300'
+    : active === 'failed' ? 'bg-red-500/15 text-red-300'
+    : 'bg-zinc-700/50 text-zinc-400';
+  return `<span class="text-[10px] px-1.5 py-0.5 rounded ${cls}">${esc(active)}</span><span class="text-[10px] text-zinc-500 ml-1">${esc(sub)}</span>`;
+}
+function renderServices() {
+  const q = (document.getElementById('svc-filter').value || '').trim().toLowerCase();
+  const list = q ? _services.filter(s => s.unit.toLowerCase().includes(q) || (s.description || '').toLowerCase().includes(q)) : _services;
+  document.getElementById('svc-count').textContent = list.length + ' / ' + _services.length;
+  document.getElementById('svc-empty').classList.toggle('hidden', list.length !== 0 || !_servicesLoaded);
+  const running = new Set(['active']);
+  document.getElementById('svc-tbody').innerHTML = list.map(s => {
+    const isOn = running.has(s.active);
+    const enabledBadge = s.enabled === 'enabled'
+      ? '<span class="text-[10px] text-emerald-400" title="enabled at boot">enabled</span>'
+      : s.enabled === 'disabled' ? '<span class="text-[10px] text-zinc-500" title="disabled at boot">disabled</span>' : '';
+    const n = esc(s.unit);
+    const startStop = isOn
+      ? `<button onclick="serviceAction('${n}','stop')" title="Stop" class="p-1.5 text-zinc-500 hover:text-red-400 hover:bg-zinc-800 rounded-lg transition-colors"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5.25 7.5A2.25 2.25 0 017.5 5.25h9a2.25 2.25 0 012.25 2.25v9a2.25 2.25 0 01-2.25 2.25h-9a2.25 2.25 0 01-2.25-2.25v-9z"/></svg></button>`
+      : `<button onclick="serviceAction('${n}','start')" title="Start" class="p-1.5 text-zinc-500 hover:text-emerald-400 hover:bg-zinc-800 rounded-lg transition-colors"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.347a1.125 1.125 0 010 1.972l-11.54 6.347a1.125 1.125 0 01-1.667-.986V5.653z"/></svg></button>`;
+    const enableToggle = s.enabled === 'enabled'
+      ? `<button onclick="serviceAction('${n}','disable')" title="Disable at boot" class="p-1.5 text-zinc-500 hover:text-amber-400 hover:bg-zinc-800 rounded-lg transition-colors"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg></button>`
+      : (s.enabled === 'disabled'
+        ? `<button onclick="serviceAction('${n}','enable')" title="Enable at boot" class="p-1.5 text-zinc-500 hover:text-emerald-400 hover:bg-zinc-800 rounded-lg transition-colors"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5"/></svg></button>`
+        : '');
+    return `<tr class="border-b border-zinc-800/60 hover:bg-zinc-900/40 transition-colors last:border-0">
+      <td class="px-4 py-2.5"><div class="font-mono text-sm text-zinc-200 truncate">${n}</div><div class="mt-0.5">${enabledBadge}</div></td>
+      <td class="px-4 py-2.5 whitespace-nowrap">${_svcStateBadge(s.active, s.sub)}</td>
+      <td class="px-4 py-2.5 hidden md:table-cell max-w-xs"><span class="text-xs text-zinc-500 truncate block" title="${esc(s.description)}">${esc(s.description)}</span></td>
+      <td class="px-4 py-2.5">
+        <div class="flex items-center justify-end gap-0.5">
+          ${startStop}
+          <button onclick="serviceAction('${n}','restart')" title="Restart" class="p-1.5 text-zinc-500 hover:text-indigo-400 hover:bg-zinc-800 rounded-lg transition-colors"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"/></svg></button>
+          ${enableToggle}
+          <button onclick="openServiceJournal('${n}')" title="Journal (live)" class="p-1.5 text-zinc-500 hover:text-indigo-400 hover:bg-zinc-800 rounded-lg transition-colors"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6.75 7.5l3 2.25-3 2.25m4.5 0h3M3.75 21h16.5a1.5 1.5 0 001.5-1.5V5.25a1.5 1.5 0 00-1.5-1.5H3.75a1.5 1.5 0 00-1.5 1.5v14.25a1.5 1.5 0 001.5 1.5z"/></svg></button>
+        </div>
+      </td>
+    </tr>`;
+  }).join('');
+}
+function filterServices() { renderServices(); }
+async function serviceAction(name, action) {
+  const run = async () => {
+    try {
+      const r = await apiFetch('POST', `/services/${encodeURIComponent(name)}/${action}`);
+      toast(r.message || `${action} ${name} ok`);
+      setTimeout(loadServices, 400);
+    } catch (e) { toast(`${action} failed: ${e.message}`); }
+  };
+  if (action === 'stop' || action === 'restart' || action === 'disable') {
+    openConfirm(action[0].toUpperCase() + action.slice(1) + ' service', `Run: systemctl ${action} ${name}`, run, action === 'stop');
+  } else { run(); }
+}
+function openServiceJournal(name) {
+  if (_svcJournalCtrl) { _svcJournalCtrl.abort(); _svcJournalCtrl = null; }
+  document.getElementById('svc-journal-name').textContent = name;
+  document.getElementById('svc-journal-output').innerHTML = '';
+  document.getElementById('svc-journal-live').classList.add('hidden');
+  document.getElementById('svc-journal-disc').classList.add('hidden');
+  document.getElementById('svc-journal').classList.remove('hidden');
+  const out = document.getElementById('svc-journal-output');
+  _svcJournalCtrl = streamSSE('GET', `/services/${encodeURIComponent(name)}/journal/stream`, {
+    onOpen: () => { document.getElementById('svc-journal-live').classList.remove('hidden'); document.getElementById('svc-journal-disc').classList.add('hidden'); },
+    onLine: line => _appendStreamLine(out, String(line), 'svc-journal-follow'),
+    onError: e => { document.getElementById('svc-journal-live').classList.add('hidden'); document.getElementById('svc-journal-disc').classList.remove('hidden'); _appendStreamLine(out, '[stream ended] ' + (e.message || ''), 'svc-journal-follow'); },
+    onDone: () => { document.getElementById('svc-journal-live').classList.add('hidden'); document.getElementById('svc-journal-disc').classList.remove('hidden'); },
+  });
+}
+function closeServiceJournal() {
+  if (_svcJournalCtrl) { _svcJournalCtrl.abort(); _svcJournalCtrl = null; }
+  const el = document.getElementById('svc-journal');
+  if (el) el.classList.add('hidden');
+}
+function _appendStreamLine(out, text, followId) {
+  const div = document.createElement('div');
+  div.className = _lineClass(text);
+  div.textContent = text;
+  out.appendChild(div);
+  while (out.childElementCount > 4000) out.removeChild(out.firstChild);
+  const follow = document.getElementById(followId);
+  if (!follow || follow.checked) out.scrollTop = out.scrollHeight;
+}
+
+/* ======================================================================
+ *  APT UPDATES
+ * ==================================================================== */
+let _aptLoaded = false;
+let _aptStreamCtrl = null;
+async function loadApt() {
+  document.getElementById('apt-loading').classList.remove('hidden');
+  document.getElementById('apt-empty').classList.add('hidden');
+  try {
+    const data = await apiFetch('GET', '/apt/upgradable');
+    _aptLoaded = true;
+    renderApt(data);
+  } catch (e) {
+    document.getElementById('apt-tbody').innerHTML = '';
+    document.getElementById('apt-status').textContent = e.message;
+  }
+  document.getElementById('apt-loading').classList.add('hidden');
+}
+function renderApt(data) {
+  const pkgs = data.packages || [];
+  document.getElementById('apt-empty').classList.toggle('hidden', pkgs.length !== 0);
+  const st = data.status || {};
+  const bits = [`${pkgs.length} upgradable`];
+  if (st.last_refresh) bits.push('refreshed ' + fmtClock(st.last_refresh));
+  document.getElementById('apt-status').textContent = bits.join(' · ');
+  document.getElementById('apt-tbody').innerHTML = pkgs.map(p =>
+    `<tr class="border-b border-zinc-800/60 last:border-0">
+      <td class="px-4 py-2 font-mono text-sm text-zinc-200">${esc(p.name)}</td>
+      <td class="px-4 py-2 font-mono text-xs text-zinc-500">${esc(p.current || '—')}</td>
+      <td class="px-4 py-2 font-mono text-xs text-emerald-300">${esc(p.version || '—')}</td>
+    </tr>`).join('');
+}
+function _aptStream(title, method, path, refreshAfter) {
+  if (_aptStreamCtrl) { _aptStreamCtrl.abort(); _aptStreamCtrl = null; }
+  document.getElementById('apt-output-title').textContent = title;
+  document.getElementById('apt-output').innerHTML = '';
+  document.getElementById('apt-output-live').classList.add('hidden');
+  document.getElementById('apt-output-done').classList.add('hidden');
+  document.getElementById('apt-output-wrap').classList.remove('hidden');
+  const out = document.getElementById('apt-output');
+  const finish = () => {
+    document.getElementById('apt-output-live').classList.add('hidden');
+    document.getElementById('apt-output-done').classList.remove('hidden');
+    if (refreshAfter) loadApt();
+  };
+  _aptStreamCtrl = streamSSE(method, path, {
+    onOpen: () => document.getElementById('apt-output-live').classList.remove('hidden'),
+    onLine: line => _appendStreamLine(out, String(line), 'apt-output-follow'),
+    onError: e => { _appendStreamLine(out, '[stream ended] ' + (e.message || ''), 'apt-output-follow'); finish(); },
+    onDone: finish,
+  });
+}
+function aptRefresh() { _aptStream('apt-get update', 'POST', '/apt/refresh', true); }
+function aptUpgrade() {
+  openConfirm('Upgrade all packages', 'Run: apt-get -y upgrade — this installs all available updates now.', () => {
+    _aptStream('apt-get -y upgrade', 'POST', '/apt/upgrade', true);
+  }, false);
+}
+function closeAptOutput() {
+  if (_aptStreamCtrl) { _aptStreamCtrl.abort(); _aptStreamCtrl = null; }
+  document.getElementById('apt-output-wrap').classList.add('hidden');
+}
+
+/* ======================================================================
+ *  WORKSPACE IDLE AUTO-STOP
+ * ==================================================================== */
+let _idleTarget = null;
+function openIdleModal(name, minutes) {
+  _idleTarget = name;
+  document.getElementById('idle-ws-name').textContent = name;
+  document.getElementById('idle-minutes').value = minutes || 0;
+  document.getElementById('idle-error').classList.add('hidden');
+  document.getElementById('idle-modal').classList.remove('hidden');
+}
+function closeIdleModal() { document.getElementById('idle-modal').classList.add('hidden'); _idleTarget = null; }
+async function submitIdle(btn) {
+  if (!_idleTarget) return;
+  const minutes = parseInt(document.getElementById('idle-minutes').value, 10) || 0;
+  btn.disabled = true;
+  try {
+    await apiFetch('PUT', `/workspaces/${encodeURIComponent(_idleTarget)}/idle`, { minutes });
+    closeIdleModal();
+    toast(minutes > 0 ? `Auto-stop set to ${minutes} min` : 'Auto-stop disabled');
+    loadWorkspaces(false);
+  } catch (e) {
+    const err = document.getElementById('idle-error');
+    err.textContent = e.message; err.classList.remove('hidden');
+  }
+  btn.disabled = false;
+}
+
+/* ======================================================================
+ *  Raspberry Pi feature init (runs once at startup)
+ * ==================================================================== */
+function initPiFeatures() {
+  buildHistoryRanges();
+  loadHistory('6h');
+  loadEvents();
+  loadAlerts();
+  updateNotifyButton();
+  connectAlertStream();
+}
+
 // -- Init -----------------------------------------------------------------
 loadStatus();
 showTab(TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'system');
+initPiFeatures();

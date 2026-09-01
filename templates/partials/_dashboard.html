@@ -32,35 +32,130 @@
     {{ ui.card('Network', 'net-body', icon_net) }}
     {{ ui.card('Processes', 'proc-body', icon_proc, extra_classes='lg:col-span-2') }}
 
-    {% if controls_enabled %}
-    <div id="controls-card" class="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4">
-      <div class="flex items-center gap-2 mb-3">
-        <svg class="w-4 h-4 text-red-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5.636 5.636a9 9 0 1012.728 0M12 3v9"/></svg>
-        <h3 class="text-sm font-semibold text-zinc-200">Controls</h3>
-      </div>
-      <div class="space-y-3">
-        <div class="flex gap-2">
-          <button onclick="doReboot()" class="flex-1 flex items-center justify-center gap-1.5 bg-zinc-800 hover:bg-amber-600/80 text-zinc-200 text-sm font-medium px-3 py-2 rounded-lg transition-colors">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"/></svg>
-            Reboot
+    <!-- ===== Right column beside Processes: Alerts (top) + Controls (bottom), stacked ===== -->
+    <div class="lg:col-span-1 flex flex-col gap-3">
+
+      <!-- Threshold alerts (ntfy + browser) -->
+      <div id="alerts-card" class="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4">
+        <div class="flex items-center gap-2 mb-3 flex-wrap">
+          <svg class="w-4 h-4 text-indigo-400 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0"/></svg>
+          <h3 class="text-sm font-semibold text-zinc-200">Alerts</h3>
+          <div class="flex-1"></div>
+          <button id="notify-btn" onclick="requestNotifyPermission()"
+            class="flex items-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-medium px-2.5 py-1.5 rounded-lg transition-colors">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0"/></svg>
+            <span id="notify-label">Enable browser alerts</span>
           </button>
-          <button onclick="doShutdown()" class="flex-1 flex items-center justify-center gap-1.5 bg-zinc-800 hover:bg-red-600/80 text-zinc-200 text-sm font-medium px-3 py-2 rounded-lg transition-colors">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5.636 5.636a9 9 0 1012.728 0M12 3v9"/></svg>
-            Shutdown
-          </button>
+          <label class="flex items-center gap-2 text-xs text-zinc-400 cursor-pointer select-none">
+            <input id="alerts-enabled" type="checkbox" onchange="saveAlertsEnabled()" class="w-4 h-4 rounded shrink-0">
+            <span>Enabled</span>
+          </label>
         </div>
-        <div>
-          <label class="block text-xs font-medium text-zinc-400 mb-1.5">Restart a service</label>
-          <div class="flex gap-2">
-            <input id="svc-name" type="text" placeholder="e.g. code-server, nginx" spellcheck="false"
-              class="flex-1 min-w-0 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder-zinc-600 transition">
-            <button onclick="restartService()" class="shrink-0 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium px-3 py-2 rounded-lg transition-colors">Restart</button>
+
+        <!-- ntfy config (stacked to fit the narrow column) -->
+        <div class="grid grid-cols-1 gap-2 mb-3">
+          <input id="ntfy-server" type="text" placeholder="https://ntfy.sh" spellcheck="false"
+            class="min-w-0 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder-zinc-600 transition">
+          <input id="ntfy-topic" type="text" placeholder="ntfy topic (e.g. my-pi-alerts)" spellcheck="false"
+            class="min-w-0 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder-zinc-600 transition">
+          <button onclick="saveNtfyConfig(this)" class="bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium px-3 py-2 rounded-lg transition-colors">Save ntfy</button>
+        </div>
+
+        <!-- rules -->
+        <div id="alert-rules" class="space-y-1.5 mb-3 text-sm text-zinc-500">Loading rules…</div>
+
+        <!-- add rule -->
+        <div class="pt-3 border-t border-zinc-800/60">
+          <div class="text-[11px] text-zinc-500 uppercase tracking-wide mb-1.5">Add rule</div>
+          <div class="flex flex-wrap items-end gap-2">
+            <select id="rule-metric" class="bg-zinc-800 border border-zinc-700 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 transition">
+              <option value="cpu_pct">CPU %</option>
+              <option value="mem_pct">Memory %</option>
+              <option value="temp_c">Temperature °C</option>
+              <option value="disk_root_pct">Disk / %</option>
+              <option value="under_voltage">Under-voltage</option>
+              <option value="throttled">Throttled</option>
+              <option value="workspace_down">Workspaces down</option>
+            </select>
+            <select id="rule-op" class="bg-zinc-800 border border-zinc-700 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 transition">
+              <option value="&gt;">&gt;</option>
+              <option value="&lt;">&lt;</option>
+            </select>
+            <input id="rule-threshold" type="number" step="any" value="80" title="Threshold"
+              class="w-20 bg-zinc-800 border border-zinc-700 rounded-lg px-2 py-1.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 transition">
+            <label class="text-[10px] text-zinc-500">for
+              <input id="rule-duration" type="number" min="0" value="30" title="Sustained seconds"
+                class="w-16 bg-zinc-800 border border-zinc-700 rounded-lg px-2 py-1.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"> s</label>
+            <label class="text-[10px] text-zinc-500">cooldown
+              <input id="rule-cooldown" type="number" min="0" value="300" title="Cooldown seconds"
+                class="w-16 bg-zinc-800 border border-zinc-700 rounded-lg px-2 py-1.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"> s</label>
+            <button onclick="addAlertRule(this)" class="bg-zinc-800 hover:bg-indigo-600 border border-zinc-700 hover:border-indigo-500 text-zinc-200 text-xs font-medium px-3 py-1.5 rounded-lg transition-colors">Add rule</button>
           </div>
+          <p class="text-[10px] text-zinc-600 mt-2">Under-voltage / throttled / workspaces-down fire when the condition is present (threshold is ignored for those). Delivery: ntfy push + browser notification.</p>
         </div>
-        <p class="text-xs text-zinc-600 leading-relaxed">These actions run on the host. Reboot / shutdown / service control require the manager to have privilege (root or a polkit rule) — otherwise you'll see a permission message.</p>
+      </div>
+
+      {% if controls_enabled %}
+      <div id="controls-card" class="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4">
+        <div class="flex items-center gap-2 mb-3">
+          <svg class="w-4 h-4 text-red-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5.636 5.636a9 9 0 1012.728 0M12 3v9"/></svg>
+          <h3 class="text-sm font-semibold text-zinc-200">Controls</h3>
+        </div>
+        <div class="space-y-3">
+          <div class="flex gap-2">
+            <button onclick="doReboot()" class="flex-1 flex items-center justify-center gap-1.5 bg-zinc-800 hover:bg-amber-600/80 text-zinc-200 text-sm font-medium px-3 py-2 rounded-lg transition-colors">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"/></svg>
+              Reboot
+            </button>
+            <button onclick="doShutdown()" class="flex-1 flex items-center justify-center gap-1.5 bg-zinc-800 hover:bg-red-600/80 text-zinc-200 text-sm font-medium px-3 py-2 rounded-lg transition-colors">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5.636 5.636a9 9 0 1012.728 0M12 3v9"/></svg>
+              Shutdown
+            </button>
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-zinc-400 mb-1.5">Restart a service</label>
+            <div class="flex gap-2">
+              <input id="svc-name" type="text" placeholder="e.g. code-server, nginx" spellcheck="false"
+                class="flex-1 min-w-0 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder-zinc-600 transition">
+              <button onclick="restartService()" class="shrink-0 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium px-3 py-2 rounded-lg transition-colors">Restart</button>
+            </div>
+          </div>
+          <p class="text-xs text-zinc-600 leading-relaxed">These actions run on the host. Reboot / shutdown / service control require the manager to have privilege (root or a polkit rule) — otherwise you'll see a permission message.</p>
+        </div>
+      </div>
+      {% endif %}
+
+    </div>
+
+    <!-- ===== Metrics history + event timeline (full width, below the Processes row) ===== -->
+    <div id="history-card" class="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4 lg:col-span-3">
+      <div class="flex items-center gap-2 mb-3 flex-wrap">
+        <svg class="w-4 h-4 text-indigo-400 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z"/></svg>
+        <h3 class="text-sm font-semibold text-zinc-200">History</h3>
+        <div class="flex-1"></div>
+        <select id="history-metric" onchange="loadHistory()"
+          class="bg-zinc-800 border border-zinc-700 rounded-lg px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition">
+          <option value="cpu_pct">CPU %</option>
+          <option value="mem_pct">Memory %</option>
+          <option value="temp_c">Temperature °C</option>
+          <option value="load1">Load (1 min)</option>
+          <option value="net_rx_bps">Net RX</option>
+          <option value="net_tx_bps">Net TX</option>
+          <option value="disk_read_bps">Disk read</option>
+          <option value="disk_write_bps">Disk write</option>
+          <option value="disk_root_pct">Disk / %</option>
+        </select>
+        <div id="history-ranges" class="inline-flex rounded-lg border border-zinc-700 overflow-hidden text-xs select-none"></div>
+      </div>
+      <div id="history-chart" class="h-40 w-full text-zinc-600 text-xs flex items-center justify-center">No data yet — history builds as the server samples.</div>
+      <div class="flex justify-between text-[10px] font-mono text-zinc-600 mt-1">
+        <span id="history-min"></span><span id="history-info"></span><span id="history-max"></span>
+      </div>
+      <div class="mt-3 pt-3 border-t border-zinc-800/60">
+        <div class="text-[11px] text-zinc-500 uppercase tracking-wide mb-1.5">Recent events (throttle / alerts)</div>
+        <div id="events-timeline" class="space-y-1 max-h-32 overflow-y-auto text-xs text-zinc-600">No events recorded.</div>
       </div>
     </div>
-    {% endif %}
 
   </div>
 </section>

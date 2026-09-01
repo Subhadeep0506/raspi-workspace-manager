@@ -1,12 +1,28 @@
 <!-- Create Modal -->
 <div id="create-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
   <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeCreateModal()"></div>
-  <div class="relative bg-zinc-900 border border-zinc-700/80 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
-    <div class="px-6 pt-6 pb-5 border-b border-zinc-800">
+  <div class="relative bg-zinc-900 border border-zinc-700/80 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col" style="max-height:90vh">
+    <div class="px-6 pt-6 pb-5 border-b border-zinc-800 shrink-0">
       <h2 class="text-base font-semibold">New Workspace</h2>
       <p class="text-xs text-zinc-500 mt-0.5">Fill in the details below to create a workspace.</p>
     </div>
-    <div class="px-6 py-5 space-y-4">
+    <div class="px-6 py-5 space-y-4 overflow-y-auto min-h-0 flex-1">
+      <div>
+        <label class="block text-xs font-medium text-zinc-400 mb-1.5">Type</label>
+        <div class="grid grid-cols-2 gap-2 select-none">
+          <button type="button" onclick="setWsType('code-server')" id="wtype-code-server"
+            class="flex items-center gap-2.5 px-3 py-2.5 rounded-lg border text-sm font-medium transition-colors border-indigo-500/50 bg-indigo-600/20 text-white">
+            <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17.25 6.75L22.5 12l-5.25 5.25M6.75 17.25L1.5 12l5.25-5.25m7.5-3l-4.5 16.5"/></svg>
+            <span>code-server</span>
+          </button>
+          <button type="button" onclick="setWsType('jupyter')" id="wtype-jupyter"
+            class="flex items-center gap-2.5 px-3 py-2.5 rounded-lg border text-sm font-medium transition-colors border-zinc-700 text-zinc-400 hover:text-zinc-200">
+            <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25"/></svg>
+            <span>Jupyter Lab</span>
+          </button>
+        </div>
+        <p id="wtype-jupyter-warn" class="hidden text-xs text-amber-500 mt-1.5">JupyterLab is not installed on the host — run the setup to enable it.</p>
+      </div>
       <div>
         <label class="block text-xs font-medium text-zinc-400 mb-1.5">Name <span class="text-red-400">*</span></label>
         <input id="c-name" type="text" placeholder="my-project" autocomplete="off" spellcheck="false"
@@ -38,13 +54,24 @@
           <p class="text-xs text-zinc-600 mt-1">The directory must already exist on the host.</p>
         </div>
       </div>
+      <!-- Jupyter only: the Python environment its notebooks run in -->
+      <div id="env-field" class="hidden">
+        <label class="block text-xs font-medium text-zinc-400 mb-1.5">Python environment <span class="text-red-400">*</span></label>
+        <select id="c-env" onchange="onEnvSelectChange()"
+          class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition">
+          <option value="">Loading environments…</option>
+        </select>
+        <input id="c-env-path" type="text" placeholder="/home/pi/project/.venv" spellcheck="false"
+          class="hidden w-full mt-2 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder-zinc-600 transition">
+        <p class="text-xs text-zinc-600 mt-1">Notebooks run in this environment. It must already exist; <span class="font-mono text-zinc-500">ipykernel</span> is added if missing.</p>
+      </div>
       <label class="flex items-center gap-2.5 cursor-pointer select-none">
         <input id="c-autostart" type="checkbox" checked class="w-4 h-4 rounded shrink-0">
-        <span class="text-sm text-zinc-300">Start code-server immediately after creation</span>
+        <span id="c-autostart-label" class="text-sm text-zinc-300">Start code-server immediately after creation</span>
       </label>
       <div id="create-error" class="hidden text-sm text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2"></div>
     </div>
-    <div class="px-6 pb-6 flex gap-3">
+    <div class="px-6 pt-4 pb-6 flex gap-3 shrink-0 border-t border-zinc-800">
       <button onclick="closeCreateModal()" class="flex-1 py-2 text-sm font-medium text-zinc-400 hover:text-white border border-zinc-700 hover:border-zinc-600 rounded-lg transition-colors">Cancel</button>
       <button onclick="submitCreate()" id="create-btn" class="flex-1 py-2 text-sm font-medium bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg transition-colors flex items-center justify-center gap-2">
         <svg id="create-spin" class="hidden spinner w-4 h-4" fill="none" viewBox="0 0 24 24">
@@ -173,6 +200,47 @@
   </div>
 </div>
 {% endif %}
+
+<!-- Login Modal (unlock host-mutating actions) -->
+<div id="login-modal" class="hidden fixed inset-0 z-[55] flex items-center justify-center p-4">
+  <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeLoginModal()"></div>
+  <div class="relative bg-zinc-900 border border-zinc-700/80 rounded-2xl w-full max-w-sm shadow-2xl p-6">
+    <div class="flex items-center gap-3 mb-3">
+      <div class="shrink-0 w-9 h-9 rounded-full bg-indigo-500/15 flex items-center justify-center">
+        <svg class="w-5 h-5 text-indigo-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 00-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"/></svg>
+      </div>
+      <div>
+        <h2 class="text-base font-semibold">Unlock controls</h2>
+        <p class="text-xs text-zinc-500">Enter the manager password to run host actions.</p>
+      </div>
+    </div>
+    <input id="login-password" type="password" placeholder="Password" autocomplete="current-password"
+      onkeydown="if(event.key==='Enter')submitLogin(this)"
+      class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder-zinc-600 transition mb-1">
+    <div id="login-error" class="hidden text-sm text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2 mt-2"></div>
+    <div class="flex gap-3 mt-4">
+      <button onclick="closeLoginModal()" class="flex-1 py-2 text-sm font-medium text-zinc-400 hover:text-white border border-zinc-700 hover:border-zinc-600 rounded-lg transition-colors">Cancel</button>
+      <button onclick="submitLogin(this)" id="login-btn" class="flex-1 py-2 text-sm font-medium bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-lg transition-colors">Unlock</button>
+    </div>
+  </div>
+</div>
+
+<!-- Idle auto-stop Modal (per workspace) -->
+<div id="idle-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+  <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeIdleModal()"></div>
+  <div class="relative bg-zinc-900 border border-zinc-700/80 rounded-2xl w-full max-w-sm shadow-2xl p-6">
+    <h2 class="text-base font-semibold mb-1">Auto-stop when idle</h2>
+    <p class="text-xs text-zinc-500 mb-4">Stop <strong id="idle-ws-name" class="text-zinc-300"></strong> when it has no active connections and low CPU for the timeout. 0 disables it. Restart with Start (autostart is untouched).</p>
+    <label class="block text-xs font-medium text-zinc-400 mb-1.5">Idle timeout (minutes)</label>
+    <input id="idle-minutes" type="number" min="0" max="1440" value="0"
+      class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition mb-1">
+    <div id="idle-error" class="hidden text-sm text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2 mt-2"></div>
+    <div class="flex gap-3 mt-4">
+      <button onclick="closeIdleModal()" class="flex-1 py-2 text-sm font-medium text-zinc-400 hover:text-white border border-zinc-700 hover:border-zinc-600 rounded-lg transition-colors">Cancel</button>
+      <button onclick="submitIdle(this)" class="flex-1 py-2 text-sm font-medium bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-lg transition-colors">Save</button>
+    </div>
+  </div>
+</div>
 
 <!-- Toast -->
 <div id="toast" class="fixed bottom-4 right-4 z-[60] max-w-sm text-sm bg-zinc-800 border border-zinc-700 text-zinc-100 px-4 py-2.5 rounded-lg shadow-xl opacity-0 transition-opacity duration-300 pointer-events-none"></div>

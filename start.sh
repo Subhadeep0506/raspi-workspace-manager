@@ -48,6 +48,40 @@ case "${1:-start}" in
     cd "$SCRIPT_DIR"
     mkdir -p "$WORKSPACES_DIR"
 
+    # HTTPS cert for code-server so Jupyter/Markdown webviews render over the LAN
+    # (they need a trusted secure context). Prefer a cert from install.sh's mkcert
+    # CA; else issue one if mkcert is already installed; else fall back to a
+    # self-signed openssl cert. Linux-only: code-server serves these workspaces on
+    # the Pi, and Git Bash on Windows mangles the openssl -subj argument.
+    if [[ "$(uname -s)" == "Linux" ]]; then
+      CERT_DIR="$HOME/.config/workspace-manager"
+      _cert="$CERT_DIR/code-server.crt"; _key="$CERT_DIR/code-server.key"
+      if [[ ! -f "$_cert" || ! -f "$_key" ]]; then
+        HOST_SHORT="$(hostname -s 2>/dev/null || hostname)"
+        LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+        mkdir -p "$CERT_DIR"
+        if command -v mkcert &>/dev/null; then
+          mkcert -install >/dev/null 2>&1 || true
+          _names=(localhost 127.0.0.1 "$HOST_SHORT" "${HOST_SHORT}.local")
+          [[ -n "$LAN_IP" ]] && _names+=("$LAN_IP")
+          mkcert -cert-file "$_cert" -key-file "$_key" "${_names[@]}" >/dev/null 2>&1 \
+            && chmod 600 "$_key" || true
+        elif command -v openssl &>/dev/null; then
+          SAN="DNS:localhost,DNS:${HOST_SHORT},DNS:${HOST_SHORT}.local,IP:127.0.0.1"
+          [[ -n "$LAN_IP" ]] && SAN="${SAN},IP:${LAN_IP}"
+          if openssl req -x509 -newkey rsa:2048 -nodes \
+               -keyout "$_key" -out "$_cert" -days 3650 \
+               -subj "/CN=${HOST_SHORT}.local" \
+               -addext "subjectAltName=${SAN}" 2>/dev/null; then
+            chmod 600 "$_key"
+          fi
+        fi
+      fi
+      if [[ -f "$_cert" && -f "$_key" ]]; then
+        export CODE_SERVER_CERT="$_cert" CODE_SERVER_CERT_KEY="$_key"
+      fi
+    fi
+
     echo "Starting Workspace Manager on http://0.0.0.0:${PORT}"
     echo "Workspaces directory : $WORKSPACES_DIR"
     echo "code-server ports    : $BASE_PORT - $((BASE_PORT + 100))"

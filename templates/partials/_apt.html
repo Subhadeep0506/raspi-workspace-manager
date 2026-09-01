@@ -1,0 +1,53 @@
+<!-- =================== APT UPDATES =================== -->
+<section id="view-apt" class="hidden">
+  <div class="bg-zinc-900/60 border border-zinc-800 rounded-xl overflow-hidden">
+    <!-- Toolbar -->
+    <div class="flex items-center gap-2 px-3 sm:px-4 py-3 border-b border-zinc-800 flex-wrap">
+      <div class="min-w-0">
+        <div class="text-sm font-semibold text-zinc-200">Package updates</div>
+        <div id="apt-status" class="text-xs text-zinc-500">—</div>
+      </div>
+      <div class="flex-1"></div>
+      <button id="apt-refresh-btn" onclick="aptRefresh()"
+        class="flex items-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm font-medium px-3 py-1.5 rounded-lg transition-colors">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"/></svg>
+        Refresh (apt update)
+      </button>
+      <button id="apt-upgrade-btn" onclick="aptUpgrade()"
+        class="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium px-3 py-1.5 rounded-lg transition-colors">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5"/></svg>
+        Upgrade all
+      </button>
+    </div>
+
+    <div id="apt-loading" class="hidden py-10 text-center text-sm text-zinc-500">Loading upgradable packages…</div>
+    <div id="apt-empty" class="hidden py-10 text-center text-sm text-emerald-400">✓ Everything is up to date.</div>
+
+    <div class="overflow-x-auto">
+      <table class="w-full text-left">
+        <thead class="text-[11px] uppercase tracking-wide text-zinc-500 border-b border-zinc-800">
+          <tr>
+            <th class="px-4 py-2 font-medium">Package</th>
+            <th class="px-4 py-2 font-medium">Current</th>
+            <th class="px-4 py-2 font-medium">Available</th>
+          </tr>
+        </thead>
+        <tbody id="apt-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Output pane (SSE) -->
+  <div id="apt-output-wrap" class="hidden mt-3 bg-[#0c0c0e] border border-zinc-800 rounded-xl overflow-hidden">
+    <div class="flex items-center gap-2 px-4 py-2 border-b border-zinc-800">
+      <span class="text-xs font-mono text-zinc-300 truncate"><span id="apt-output-title">apt</span></span>
+      <span id="apt-output-live" class="hidden inline-flex items-center gap-1 text-xs text-emerald-400"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse-dot"></span>running</span>
+      <span id="apt-output-done" class="hidden text-xs text-zinc-500">done</span>
+      <div class="flex-1"></div>
+      <button onclick="closeAptOutput()" title="Close" class="text-zinc-500 hover:text-zinc-200 p-1 rounded transition-colors">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div id="apt-output" class="h-72 overflow-y-auto px-4 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words"></div>
+  </div>
+</section>

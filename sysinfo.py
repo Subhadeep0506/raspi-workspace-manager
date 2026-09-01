@@ -828,18 +828,24 @@ def kill_process(pid: int, sig: int = signal.SIGTERM) -> dict:
 
 
 def service_action(name: str, action: str) -> dict:
-    if action not in ("restart", "start", "stop", "status"):
+    if action not in ("restart", "start", "stop", "status", "enable", "disable"):
         return {"ok": False, "message": f"Invalid action '{action}'"}
     if not _SERVICE_RE.match(name or ""):
         return {"ok": False, "message": "Invalid service name"}
     if not shutil.which("systemctl"):
         return {"ok": False, "message": "systemctl is not available on this host"}
+    # start/stop/restart/enable/disable need root; status is read-only. When we
+    # are not root, prefix `sudo -n` (non-interactive) so a sudoers drop-in can
+    # grant exactly these commands — otherwise it fails fast with a clear error.
+    argv = ["systemctl", action, name]
+    if action != "status" and getattr(os, "geteuid", lambda: 0)() != 0:
+        argv = ["sudo", "-n", *argv]
     try:
-        r = subprocess.run(
-            ["systemctl", action, name], capture_output=True, text=True, timeout=20
-        )
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=20)
         ok = r.returncode == 0
         out = (r.stdout or r.stderr or "").strip()
+        if not ok and ("password is required" in out.lower() or "not allowed" in out.lower()):
+            out += "\n(insufficient privilege — run install.sh's sudoers step to grant this)"
         return {"ok": ok, "message": out or (f"{action} {name} ok" if ok else f"exit {r.returncode}")}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "message": str(e)}

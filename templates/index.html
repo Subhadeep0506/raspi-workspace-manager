@@ -7,21 +7,36 @@
 {% endblock %}
 
 {% block body %}
-{% include "partials/_nav.html" %}
+<div class="flex h-full">
+  {% include "partials/_sidebar.html" %}
+  <div id="sidebar-backdrop" onclick="closeSidebar()" class="hidden fixed inset-0 z-30 bg-black/50 lg:hidden"></div>
 
-<main class="max-w-6xl mx-auto px-4 sm:px-6 py-6">
-  {% include "partials/_dashboard.html" %}
-  {% include "partials/_workspaces.html" %}
-  {% include "partials/_files.html" %}
-  {% if terminal_available %}{% include "partials/_terminal.html" %}{% endif %}
-</main>
+  <div class="flex-1 min-w-0 flex flex-col h-full">
+    {% include "partials/_topbar.html" %}
+
+    <main class="flex-1 min-h-0 overflow-hidden">
+      <!-- Scrollable "document" tabs -->
+      <div id="doc-views" class="h-full overflow-y-auto">
+        <div class="max-w-6xl mx-auto px-4 sm:px-6 py-6">
+          {% include "partials/_dashboard.html" %}
+          {% include "partials/_workspaces.html" %}
+          {% include "partials/_services.html" %}
+          {% include "partials/_apt.html" %}
+          {% include "partials/_files.html" %}
+        </div>
+      </div>
+      <!-- Full-height terminal tab (sibling of doc-views) -->
+      {% if terminal_available %}{% include "partials/_terminal.html" %}{% endif %}
+    </main>
+  </div>
+</div>
 
 {% include "partials/_modals.html" %}
 {% include "partials/_log_drawer.html" %}
 {% endblock %}
 
 {% block scripts %}
-<script>window.__BOOT__ = {{ {"controls_enabled": controls_enabled, "terminal_available": terminal_available} | tojson }};</script>
+<script>window.__BOOT__ = {{ {"controls_enabled": controls_enabled, "terminal_available": terminal_available, "auth_required": auth_required, "authed": authed} | tojson }};</script>
 {% if terminal_available %}
 <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
