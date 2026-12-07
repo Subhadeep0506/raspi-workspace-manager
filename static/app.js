@@ -1484,7 +1484,7 @@ function ensureTerm() {
   if (!window.Terminal) return null;
   _term = new window.Terminal({
     cursorBlink: true,
-    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+    fontFamily: '"JetBrains Mono", "JetBrainsMono Nerd Font", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
     fontSize: 13,
     scrollback: 5000,
     theme: { background: '#0c0c0e', foreground: '#e4e4e7' },
