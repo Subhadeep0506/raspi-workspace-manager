@@ -1,7 +1,7 @@
 <!-- =================== FILES =================== -->
-<section id="view-files" class="hidden">
+<section id="view-files" class="hidden h-full flex flex-col">
   <!-- Path bar -->
-  <div class="flex items-center gap-2 mb-3 bg-zinc-900/60 border border-zinc-800 rounded-xl px-3 py-2">
+  <div class="flex items-center gap-2 mb-3 bg-zinc-900/60 border border-zinc-800 rounded-xl px-3 py-2 shrink-0">
     <svg class="w-4 h-4 text-indigo-400 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
       <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z"/>
     </svg>
@@ -9,12 +9,12 @@
   </div>
 
   <!-- Error / notice -->
-  <div id="files-error" class="hidden mb-3 text-sm text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2"></div>
+  <div id="files-error" class="hidden mb-3 text-sm text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2 shrink-0"></div>
 
   <!-- Listing -->
-  <div class="overflow-x-auto rounded-xl border border-zinc-800">
+  <div class="w-full min-h-0 flex-1 overflow-auto rounded-xl border border-zinc-800">
     <table class="ws-table w-full text-sm border-collapse">
-      <thead>
+      <thead class="sticky top-0 z-10">
         <tr class="border-b border-zinc-800 bg-zinc-900/60">
           <th class="text-left px-4 py-2.5 text-xs font-medium text-zinc-500">Name</th>
           <th class="text-left px-4 py-2.5 text-xs font-medium text-zinc-500 w-28">Size</th>

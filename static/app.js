@@ -1,5 +1,12 @@
 'use strict';
 
+const _bootNode = document.getElementById('boot-config');
+try {
+  window.__BOOT__ = _bootNode ? JSON.parse(_bootNode.textContent) : {};
+} catch (_bootError) {
+  window.__BOOT__ = {};
+}
+
 let _workspaces = [];
 let _deleteTarget = null;
 let _activeTab = 'empty';
@@ -739,7 +746,7 @@ function rowHTML(ws) {
     ? `<span class="w-2 h-2 rounded-full bg-emerald-400 pulse-dot shrink-0" title="Running"></span>`
     : `<span class="w-2 h-2 rounded-full bg-zinc-600 shrink-0" title="Stopped"></span>`;
   const typeIcon = ws.type === 'jupyter'
-    ? `<span title="Jupyter Lab" class="shrink-0 text-amber-400"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25"/></svg></span>`
+    ? `<span title="Jupyter Lab" class="shrink-0 text-amber-400"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 006 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25"/></svg></span>`
     : `<span title="code-server" class="shrink-0 text-indigo-400"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17.25 6.75L22.5 12l-5.25 5.25m-10.5 0L1.5 12l5.25-5.25m7.5-3l-4.5 16.5"/></svg></span>`;
   const resCell = (ws.running && ws.mem_mb != null)
     ? `<div class="flex flex-col gap-0.5 text-xs font-mono text-zinc-400">
@@ -1356,7 +1363,7 @@ async function saveFile() {
 /* ======================================================================
  *  TERMINAL  (web SSH client — PTY on the server, xterm.js in the browser)
  * ==================================================================== */
-let _term = null;         // xterm Terminal instance (created lazily, reused)
+let _term = null;         // xterm Terminal instance (created lazily)
 let _termFit = null;      // FitAddon
 let _termWs = null;       // active WebSocket
 let _termSid = null;      // id of the attached session

@@ -17,7 +17,7 @@
     <main class="flex-1 min-h-0 overflow-hidden">
       <!-- Scrollable "document" tabs -->
       <div id="doc-views" class="h-full overflow-y-auto">
-        <div class="max-w-6xl mx-auto px-4 sm:px-6 py-6">
+        <div class="w-full h-full mx-auto px-4 sm:px-6 py-6">
           {% include "partials/_dashboard.html" %}
           {% include "partials/_workspaces.html" %}
           {% include "partials/_services.html" %}
@@ -36,7 +36,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script>window.__BOOT__ = {{ {"controls_enabled": controls_enabled, "terminal_available": terminal_available, "auth_required": auth_required, "authed": authed} | tojson }};</script>
+<script id="boot-config" type="application/json">{{ { "controls_enabled": controls_enabled, "terminal_available": terminal_available, "auth_required": auth_required, "authed": authed } | tojson }}</script>
 {% if terminal_available %}
 <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
